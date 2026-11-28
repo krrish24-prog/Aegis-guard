@@ -2282,6 +2282,50 @@ export default function App() {
     };
   }, [user]);
 
+  // A light, original two-note chime repeats only while an incoming call is
+  // waiting. Web Audio keeps the ringtone self-contained without an asset.
+  useEffect(() => {
+    if (!incomingCall || typeof window === 'undefined') return;
+    const AudioContextClass = window.AudioContext
+      || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioContextClass) return;
+
+    let context: AudioContext;
+    try {
+      context = new AudioContextClass();
+    } catch {
+      return;
+    }
+
+    const playChime = () => {
+      if (context.state !== 'running') return;
+      const startAt = context.currentTime + 0.03;
+      [659.25, 783.99].forEach((frequency, index) => {
+        const start = startAt + index * 0.24;
+        const oscillator = context.createOscillator();
+        const gain = context.createGain();
+        oscillator.type = 'sine';
+        oscillator.frequency.value = frequency;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.12, start + 0.035);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
+        oscillator.connect(gain);
+        gain.connect(context.destination);
+        oscillator.start(start);
+        oscillator.stop(start + 0.44);
+      });
+    };
+
+    void context.resume().then(() => {
+      playChime();
+    }).catch(() => undefined);
+    const interval = window.setInterval(playChime, 2200);
+    return () => {
+      window.clearInterval(interval);
+      void context.close().catch(() => undefined);
+    };
+  }, [incomingCall?.id]);
+
   useEffect(() => {
     if (!activeCallSessionId) return;
     const unsubscribe = subscribeCallSession(activeCallSessionId, callData => {
