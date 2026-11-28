@@ -131,6 +131,7 @@ import { decryptMessageMedia, buildFileDataInfo, isUsableFilePayload, resolveMes
 import { analyzeDecryptedMessage } from './services/messageAnalysisService';
 import { MessageEnhancementsService } from './services/messageEnhancementsService';
 import { WebRTCService } from './services/webrtcService';
+import { registerForPushNotifications, sendPushNotification } from './services/pushNotificationService';
 import {
   appendCallTranscriptEntries,
   getCallSession,
@@ -1838,12 +1839,32 @@ export default function App() {
   const [uploadProgressRecord, setUploadProgressRecord] = useState<Record<string, number>>({});
   const [theme, setTheme] = useState<'light' | 'dark' | 'glow'>('dark');
   const [toast, setToast] = useState<{message: string, show: boolean}>({message: '', show: false});
+  const [isEnablingPush, setIsEnablingPush] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isAppInstalled, setIsAppInstalled] = useState(false);
   const showToast = (message: string) => {
     setToast({message, show: true});
     setTimeout(() => setToast({message: '', show: false}), 3000);
   };
+
+  const enablePushNotifications = async () => {
+    if (!user) return;
+    setIsEnablingPush(true);
+    try {
+      await registerForPushNotifications(user.uid);
+      showToast('This device can now receive message and call alerts');
+    } catch (error) {
+      console.error('Push notification setup failed:', error);
+      showToast(error instanceof Error ? error.message : 'Could not enable notifications on this device');
+    } finally {
+      setIsEnablingPush(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!user || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    void registerForPushNotifications(user.uid).catch(error => console.warn('Could not refresh this device push registration:', error));
+  }, [user?.uid]);
 
   useEffect(() => {
     const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
@@ -3144,6 +3165,7 @@ export default function App() {
       webrtcRef.current.toggleAudio(callSettings.startWithMic);
       const session = await WebRTCService.createCallSession(room.id, user.uid, calleeId, 'video', profile?.displayName || 'Contact');
       sessionId = session.id;
+      void sendPushNotification({ kind: 'call', callId: session.id }).catch(error => console.warn('Could not send background call alert:', error));
       setActiveCallSessionId(session.id);
       setActiveCallType('video');
       setActiveCallPeerName(getChatDisplayName(chat));
@@ -3215,6 +3237,7 @@ export default function App() {
       webrtcRef.current.toggleAudio(callSettings.startWithMic);
       const session = await WebRTCService.createCallSession(room.id, user.uid, calleeId, 'voice', profile?.displayName || 'Contact');
       sessionId = session.id;
+      void sendPushNotification({ kind: 'call', callId: session.id }).catch(error => console.warn('Could not send background call alert:', error));
       setActiveCallSessionId(session.id);
       setActiveCallType('voice');
       setActiveCallPeerName(getChatDisplayName(chat));
@@ -4338,6 +4361,22 @@ export default function App() {
           ? { unreadCount: newUnreadCount }
           : { updatedAt: previewTimestamp, unreadCount: newUnreadCount, lastMessage: previewLastMessage }
       );
+
+      const pushRecipientIds = new Set<string>();
+      unreadRecipients.forEach(identifier => {
+        if (!identifier || identifier === user.uid || identifier.toLowerCase() === user.email?.toLowerCase()) return;
+        if (!identifier.includes('@')) {
+          pushRecipientIds.add(identifier);
+          return;
+        }
+        const cached = [...allUsers, ...syncedContacts].find(candidate => candidate.email?.toLowerCase() === identifier.toLowerCase());
+        if (cached?.uid && cached.uid !== user.uid) pushRecipientIds.add(cached.uid);
+      });
+      void sendPushNotification({
+        kind: 'message',
+        chatId: selectedChatId,
+        recipientIds: Array.from(pushRecipientIds),
+      }).catch(error => console.warn('Could not send background message alert:', error));
       
       // Clear UI immediately!
       setNewMessage('');
@@ -8163,20 +8202,26 @@ export default function App() {
                             "text-xs font-bold uppercase tracking-widest",
                             theme === 'glow' ? "text-emerald-500/50" : "text-zinc-400"
                           )}>Notifications</h3>
-                          <ComingSoonBadge />
                         </div>
                         <div className={cn(
-                          "p-5 rounded-2xl border flex items-center justify-between transition-all",
+                          "p-5 rounded-2xl border space-y-4 transition-all",
                           theme === 'glow' ? "bg-emerald-900/20 border-emerald-500/20" : "bg-zinc-50 border-zinc-100"
                         )}>
-                          <div className="flex items-center gap-3">
-                            <ShieldAlert className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
+                          <div className="flex items-start gap-3">
+                            <ShieldAlert className={cn("w-5 h-5 mt-0.5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                             <div>
-                              <p className="text-sm font-bold text-zinc-900">Notification controls</p>
-                              <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>Message tones, vibration, and priority alerts will be available soon.</p>
+                              <p className="text-sm font-bold text-zinc-900">Message and call alerts</p>
+                              <p className={cn("text-xs mt-1", theme === 'glow' ? "text-emerald-500/60" : "text-zinc-500")}>Enable notifications on this phone to receive alerts while Aegis is closed.</p>
                             </div>
                           </div>
-                          <ComingSoonBadge />
+                          <button
+                            type="button"
+                            onClick={() => void enablePushNotifications()}
+                            disabled={isEnablingPush}
+                            className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
+                          </button>
                         </div>
                       </section>
                     </div>
@@ -9089,9 +9134,21 @@ export default function App() {
                       <div className="space-y-4">
                         <div className="flex items-center justify-between">
                           <h4 className="text-sm font-bold text-zinc-900">{t.notifications}</h4>
-                          <ComingSoonBadge />
                         </div>
                         <div className={cn("space-y-4 p-4 rounded-2xl border", theme !== 'light' ? 'bg-zinc-900/50 border-zinc-500/20' : 'bg-zinc-50 border-zinc-100')}>
+                          <div className="space-y-2">
+                            <p className={cn("text-xs", theme === 'glow' ? "text-white/60" : "text-zinc-500")}>
+                              Enable this device to receive message and incoming call alerts when Aegis is closed.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => void enablePushNotifications()}
+                              disabled={isEnablingPush}
+                              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
+                            </button>
+                          </div>
                           <div className="flex items-center justify-between">
                             <span className={cn("text-sm font-medium", theme === 'glow' ? "text-white/70" : "text-zinc-700")}>{t.tones}</span>
                             <Volume2 className="w-4 h-4 text-emerald-500" />

@@ -29,6 +29,14 @@
           }
         }
       }
+    },
+    "pushTokens": {
+      "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
+        "$tokenId": {
+          ".write": "auth != null && auth.uid == $userId"
+        }
+      }
     }
   }
 }

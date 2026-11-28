@@ -7,6 +7,7 @@ import helmet from "helmet";
 import cors from "cors";
 import rateLimit from "express-rate-limit";
 import { requireFirebaseAuth, type AuthenticatedRequest } from "./server/authMiddleware";
+import { getPushDatabase, getPushFirestore, sendPushToUsers } from "./server/pushNotifications";
 import {
   b2ObjectUrl,
   buildB2ObjectKey,
@@ -181,6 +182,7 @@ async function startServer() {
   app.use("/api/storage/b2", apiLimiter);
   app.use("/api/storage/files/:fileId/download", apiLimiter);
   app.use("/api/meet/create", apiLimiter);
+  app.use("/api/push/send", apiLimiter);
   app.use("/api/security-assistant", aiLimiter);
   app.use("/api/malware-score", aiLimiter);
   app.use("/api/chat", aiLimiter);
@@ -485,6 +487,71 @@ async function startServer() {
     } catch (error: any) {
       console.error("Jitsi meeting create error:", error);
       res.status(500).json({ error: error.message || "Jitsi meeting link creation failed" });
+    }
+  });
+
+  app.post("/api/push/send", async (req: AuthenticatedRequest, res) => {
+    try {
+      const senderId = req.firebaseUser?.uid;
+      if (!senderId) return res.status(401).json({ error: "Authentication required." });
+      const kind = req.body?.kind;
+      let recipients: string[] = [];
+      let data: Record<string, string>;
+
+      if (kind === "call") {
+        const callId = typeof req.body?.callId === "string" ? req.body.callId : "";
+        if (!callId) return res.status(400).json({ error: "Missing call ID." });
+        const callSnapshot = await getPushDatabase().ref(`callSessions/${callId}`).get();
+        const call = callSnapshot.val();
+        if (!call || call.callerId !== senderId || call.status !== "ringing") {
+          return res.status(403).json({ error: "This user cannot notify for that call." });
+        }
+        if (Date.now() - Number(call.startedAt || 0) > 60_000) {
+          return res.status(410).json({ error: "The call has expired." });
+        }
+        recipients = [String(call.calleeId)];
+        const callLabel = call.type === "video" ? "video call" : "voice call";
+        data = {
+          kind: "call",
+          callId,
+          title: `Incoming ${callLabel}`,
+          body: `${String(call.callerDisplayName || "A contact")} is calling. Tap to open Aegis and answer.`,
+          url: "/",
+        };
+      } else if (kind === "message") {
+        const chatId = typeof req.body?.chatId === "string" ? req.body.chatId : "";
+        const requestedRecipients = Array.isArray(req.body?.recipientIds)
+          ? req.body.recipientIds.filter((value: unknown): value is string => typeof value === "string")
+          : [];
+        if (!chatId || !requestedRecipients.length) return res.status(400).json({ error: "Missing chat or recipients." });
+        const conversation = await getPushFirestore().doc(`conversations/${chatId}`).get();
+        const participants = conversation.data()?.participants;
+        if (!conversation.exists || !Array.isArray(participants)) return res.status(404).json({ error: "Chat not found." });
+        const senderEmail = String(req.firebaseUser?.email || "").toLowerCase();
+        if (!participants.includes(senderId) && (!senderEmail || !participants.includes(senderEmail))) {
+          return res.status(403).json({ error: "You are not a member of this chat." });
+        }
+        const participantIds = new Set(participants.filter((participant: unknown): participant is string => typeof participant === "string"));
+        if (requestedRecipients.some(recipient => !participantIds.has(recipient))) {
+          return res.status(403).json({ error: "A requested notification recipient is not in this chat." });
+        }
+        recipients = requestedRecipients.filter(recipient => recipient !== senderId);
+        data = {
+          kind: "message",
+          chatId,
+          title: "New secure message",
+          body: "Open Aegis to view your message.",
+          url: "/",
+        };
+      } else {
+        return res.status(400).json({ error: "Unsupported notification type." });
+      }
+
+      const sent = await sendPushToUsers(recipients, data, kind === "call" ? 45 : 3600);
+      res.json({ ok: true, sent });
+    } catch (error: any) {
+      console.error("Push notification send failed:", error);
+      res.status(503).json({ error: error.message || "Push notifications are not configured." });
     }
   });
 
