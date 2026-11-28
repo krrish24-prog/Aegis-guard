@@ -9,6 +9,8 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: NODE_VERSION
+        value: 22.22.0
       - key: NVIDIA_API_URL
         value: https://integrate.api.nvidia.com/v1/chat/completions
       - key: NVIDIA_MODEL
