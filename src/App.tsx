@@ -2282,8 +2282,8 @@ export default function App() {
     };
   }, [user]);
 
-  // A light, original two-note chime repeats only while an incoming call is
-  // waiting. Web Audio keeps the ringtone self-contained without an asset.
+  // A soft, bell-like three-note chime repeats only while an incoming call is
+  // waiting. Layered harmonics and a rounded decay make it feel less like a beep.
   useEffect(() => {
     if (!incomingCall || typeof window === 'undefined') return;
     const AudioContextClass = window.AudioContext
@@ -2300,19 +2300,25 @@ export default function App() {
     const playChime = () => {
       if (context.state !== 'running') return;
       const startAt = context.currentTime + 0.03;
-      [659.25, 783.99].forEach((frequency, index) => {
-        const start = startAt + index * 0.24;
-        const oscillator = context.createOscillator();
-        const gain = context.createGain();
-        oscillator.type = 'sine';
-        oscillator.frequency.value = frequency;
-        gain.gain.setValueAtTime(0.0001, start);
-        gain.gain.exponentialRampToValueAtTime(0.12, start + 0.035);
-        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.42);
-        oscillator.connect(gain);
-        gain.connect(context.destination);
-        oscillator.start(start);
-        oscillator.stop(start + 0.44);
+      [523.25, 659.25, 783.99].forEach((frequency, noteIndex) => {
+        const noteStart = startAt + noteIndex * 0.19;
+        [
+          { partial: 1, volume: 0.075, decay: 0.72 },
+          { partial: 2.01, volume: 0.022, decay: 0.48 },
+          { partial: 3.98, volume: 0.007, decay: 0.3 },
+        ].forEach(({ partial, volume, decay }) => {
+          const oscillator = context.createOscillator();
+          const gain = context.createGain();
+          oscillator.type = 'sine';
+          oscillator.frequency.value = frequency * partial;
+          gain.gain.setValueAtTime(0.0001, noteStart);
+          gain.gain.exponentialRampToValueAtTime(volume, noteStart + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, noteStart + decay);
+          oscillator.connect(gain);
+          gain.connect(context.destination);
+          oscillator.start(noteStart);
+          oscillator.stop(noteStart + decay + 0.02);
+        });
       });
     };
 
