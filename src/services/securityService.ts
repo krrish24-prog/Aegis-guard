@@ -8,6 +8,9 @@ export interface SecurityAnalysis {
   points: string[];
   steganographyReport: string;
   isAnalyzed: boolean;
+  /** True when a fast local rule gave this verdict and the model review is still running. */
+  provisional?: boolean;
+  source?: 'local' | 'server';
 }
 
 export interface GroupVerification {

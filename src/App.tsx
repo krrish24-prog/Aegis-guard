@@ -129,6 +129,7 @@ import { loadVaultFiles, addVaultFile, readVaultFile, deleteVaultFile, VAULT_MAX
 import { ThreatIntelligenceService } from './services/threatIntelligenceService';
 import { decryptMessageMedia, buildFileDataInfo, isUsableFilePayload, resolveMessageFileData } from './services/messageMediaService';
 import { analyzeDecryptedMessage } from './services/messageAnalysisService';
+import { quickSecurityScan } from './services/quickSecurityScan';
 import { MessageEnhancementsService } from './services/messageEnhancementsService';
 import { WebRTCService } from './services/webrtcService';
 import { registerForPushNotifications, sendPushNotification } from './services/pushNotificationService';
@@ -3604,7 +3605,17 @@ export default function App() {
           if (m.status !== 'uploading' && m.status !== 'sending') {
             decryptionCache.set(m.id, media);
           }
-          return { ...m, ...media };
+
+          // Show a verdict in the same paint as the message. The model review still runs
+          // and replaces this provisional result when it finishes.
+          const instantVerdict = m.securityStatus?.isAnalyzed
+            ? m.securityStatus
+            : quickSecurityScan(
+                String((media as { decryptedContent?: string }).decryptedContent || ''),
+                Boolean(m.imageUrl || m.fileUrl),
+              );
+
+          return instantVerdict ? { ...m, ...media, securityStatus: instantVerdict } : { ...m, ...media };
         }));
 
         if (disposed || token !== renderToken) return;
@@ -3632,7 +3643,7 @@ export default function App() {
         }
 
         for (const msg of decryptedList) {
-          if (!msg.securityStatus?.isAnalyzed) {
+          if (!msg.securityStatus?.isAnalyzed || msg.securityStatus.provisional) {
             analyzeDecryptedMessage(msg, {
               chatId: selectedChatId,
               userId: user.uid,
@@ -4227,6 +4238,12 @@ export default function App() {
         } : {}),
         ...(replyContext ?? {}),
       };
+
+      // Provisional badge so the sender sees a verdict at once, not after the scan.
+      const senderInstantVerdict = quickSecurityScan(newMessage || '', Boolean(imageToUse || fileToUse));
+      if (senderInstantVerdict) {
+        msgData.securityStatus = senderInstantVerdict;
+      }
 
       let imgEncrypted: ArrayBuffer | null = null;
       let imgEncoded: ArrayBuffer | null = null;

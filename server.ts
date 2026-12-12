@@ -63,6 +63,65 @@ const ANALYSIS_NVIDIA_MODEL = resolveNvidiaModel(
 // an empty/truncated answer. Analysis calls need room for reasoning plus the JSON.
 const ANALYSIS_MAX_TOKENS = Math.max(Number(process.env.AI_ANALYSIS_MAX_TOKENS) || 1600, 900);
 
+// Speed path. Three changes, none of which skips a scan:
+// 1. Short plain text with no link, attachment or risk word gets a deterministic
+//    verdict, so the usual chat message answers in milliseconds.
+// 2. Short text that does need the model goes to the small safety model instead of
+//    the 550B analysis model. Images and long or attached content keep the full model.
+// 3. A short cache reuses the verdict for every recipient of the same message.
+const ANALYSIS_FAST_MAX_TOKENS = Math.max(Number(process.env.AI_ANALYSIS_FAST_MAX_TOKENS) || 900, 600);
+const ANALYSIS_FAST_MAX_CHARS = 1_200;
+
+const PLAIN_TEXT_RISK = /(https?:\/\/|www\.|[\w.+-]+@[\w-]+\.[a-z]{2,}|password|passcode|\botp\b|one[- ]?time|\bpin\b|cvv|seed phrase|private key|recovery phrase|wallet|bank|payment|invoice|refund|verif|account|login|log in|urgent|immediately|suspended|locked|winner|prize|gift card|bitcoin|crypto|apk|\.exe\b|\.zip\b|macro|download|click)/i;
+const LONG_OPAQUE_TOKEN = /[A-Za-z0-9+/=_-]{24,}/;
+
+function isPlainSafeMessage(content: unknown, fileDataInfo: unknown): boolean {
+  if (fileDataInfo) return false;
+  if (typeof content !== "string") return false;
+  const text = content.trim();
+  if (!text || text.length > ANALYSIS_FAST_MAX_CHARS) return false;
+  if (PLAIN_TEXT_RISK.test(text)) return false;
+  // A long unbroken token can be base64/hex payload, an embedded key, or an ID.
+  if (LONG_OPAQUE_TOKEN.test(text)) return false;
+  return true;
+}
+
+const FAST_SAFE_ANALYSIS = JSON.stringify({
+  isSafe: true,
+  score: 96,
+  threatType: "none",
+  summary: "Local pre-screen: no links, attachments or risk keywords found.",
+  points: [
+    "Short plain text with no links, attachments or risk keywords.",
+    "No model review is needed for this message.",
+  ],
+  steganographyReport: "No hidden payload detected",
+});
+
+const ANALYSIS_CACHE_TTL_MS = 10 * 60 * 1000;
+const ANALYSIS_CACHE_LIMIT = 300;
+const analysisResultCache = new Map<string, { at: number; payload: string }>();
+
+function readCachedAnalysis(key: string): string | null {
+  if (!key) return null;
+  const hit = analysisResultCache.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.at > ANALYSIS_CACHE_TTL_MS) {
+    analysisResultCache.delete(key);
+    return null;
+  }
+  return hit.payload;
+}
+
+function writeCachedAnalysis(key: string, payload: string) {
+  if (!key) return;
+  if (analysisResultCache.size >= ANALYSIS_CACHE_LIMIT) {
+    const oldest = analysisResultCache.keys().next().value;
+    if (oldest) analysisResultCache.delete(oldest);
+  }
+  analysisResultCache.set(key, { at: Date.now(), payload });
+}
+
 const APPWRITE_ENDPOINT = (process.env.APPWRITE_ENDPOINT || "https://cloud.appwrite.io/v1").replace(/\/$/, "");
 const APPWRITE_PROJECT_ID = process.env.APPWRITE_PROJECT_ID || "";
 const APPWRITE_API_KEY = process.env.APPWRITE_API_KEY || "";
@@ -851,6 +910,21 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       if (!aiClient) {
         return aiUnavailableResponse(res, FAIL_CLOSED_ANALYSIS);
       }
+
+      // The sender and every recipient analyze the same message. Reuse the first verdict.
+      const cacheKey = typeof contentHash === "string" && contentHash.length >= 16 && contentHash.length <= 128
+        ? contentHash
+        : "";
+      const cachedAnalysis = readCachedAnalysis(cacheKey);
+      if (cachedAnalysis) {
+        return res.json({ text: cachedAnalysis });
+      }
+
+      // Deterministic verdict for short plain text: no link, attachment or risk word.
+      if (isPlainSafeMessage(content, fileDataInfo)) {
+        writeCachedAnalysis(cacheKey, FAST_SAFE_ANALYSIS);
+        return res.json({ text: FAST_SAFE_ANALYSIS });
+      }
       
       const systemPrompt = `You are a Cybersecurity Analyst. Respond with MINIMAL JSON.
 
@@ -890,13 +964,19 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         { role: "user" as const, content: userContent }
       ];
 
+      // Short text uses the small, fast model. Images, files and long text keep the
+      // full analysis model so nothing that can hide a threat is judged cheaply.
+      const useFastModel = !fileDataInfo && safeContent.length <= ANALYSIS_FAST_MAX_CHARS;
+
       const response = await createAICompletion({
         messages,
-        maxTokens: ANALYSIS_MAX_TOKENS,
-        model: ANALYSIS_NVIDIA_MODEL,
+        maxTokens: useFastModel ? ANALYSIS_FAST_MAX_TOKENS : ANALYSIS_MAX_TOKENS,
+        model: useFastModel ? SAFETY_NVIDIA_MODEL : ANALYSIS_NVIDIA_MODEL,
       });
 
-      res.json({ text: extractModelJson(response) });
+      const analysisPayload = extractModelJson(response);
+      writeCachedAnalysis(cacheKey, analysisPayload);
+      res.json({ text: analysisPayload });
     } catch (error: any) {
       if (error?.status === 429 || error?.status === 404 || error?.status === 503) {
         res.status(503).json({ text: FAIL_CLOSED_ANALYSIS });

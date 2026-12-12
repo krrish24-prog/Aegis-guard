@@ -4,10 +4,7 @@ import {
   getAuth, 
   signOut, 
   onAuthStateChanged, 
-  User as FirebaseUser,
-  sendSignInLinkToEmail,
-  isSignInWithEmailLink,
-  signInWithEmailLink
+  User as FirebaseUser
 } from 'firebase/auth';
 import { 
   getFirestore, 

@@ -7,6 +7,26 @@ import { buildFileDataInfo } from './messageMediaService';
 const pending = new Set<string>();
 const completed = new Set<string>();
 
+// A freshly opened chat can hold many unanalyzed messages. Running them all at once
+// hits the server rate limit and every scan then waits, so only a few run together.
+const MAX_CONCURRENT_ANALYSES = 3;
+let activeAnalyses = 0;
+const analysisWaiters: Array<() => void> = [];
+
+async function withAnalysisSlot<T>(task: () => Promise<T>): Promise<T> {
+  if (activeAnalyses >= MAX_CONCURRENT_ANALYSES) {
+    await new Promise<void>((resolve) => analysisWaiters.push(resolve));
+  }
+  activeAnalyses += 1;
+  try {
+    return await task();
+  } finally {
+    activeAnalyses -= 1;
+    const next = analysisWaiters.shift();
+    if (next) next();
+  }
+}
+
 export function isMessageReadyForAnalysis(msg: {
   status?: string;
   fileUrl?: string;
@@ -46,7 +66,8 @@ export async function analyzeDecryptedMessage(
     collectionName?: 'messages' | 'private_messages';
   },
 ): Promise<SecurityAnalysis | null> {
-  if (msg.securityStatus?.isAnalyzed) return msg.securityStatus;
+  // A provisional verdict comes from the instant local scan; the model still runs on it.
+  if (msg.securityStatus?.isAnalyzed && !msg.securityStatus.provisional) return msg.securityStatus;
   if (!isMessageReadyForAnalysis(msg)) return null;
   if (pending.has(msg.id) || completed.has(msg.id)) return null;
 
@@ -68,7 +89,7 @@ export async function analyzeDecryptedMessage(
 
     if (!content && !fileDataInfo) return null;
 
-    const analysis = await SecurityService.analyzeMessage(content, fileDataInfo);
+    const analysis = await withAnalysisSlot(() => SecurityService.analyzeMessage(content, fileDataInfo));
 
     if (!ctx.skipThreatIntel) {
       ThreatIntelligenceService.fullScan(ctx.userId, content, {
@@ -79,12 +100,14 @@ export async function analyzeDecryptedMessage(
       }).catch(console.error);
     }
 
+    const resolved: SecurityAnalysis = { ...analysis, provisional: false, source: 'server' };
+
     await updateDoc(doc(db, 'conversations', ctx.chatId, ctx.collectionName || 'messages', msg.id), {
-      securityStatus: analysis,
+      securityStatus: resolved,
     });
 
     completed.add(msg.id);
-    return analysis;
+    return resolved;
   } catch (e: any) {
     const fallback: SecurityAnalysis = {
       isAnalyzed: true,
