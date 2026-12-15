@@ -823,7 +823,8 @@ const playDTMF = (key: string) => {
 
 const decryptionCache = new Map<string, any>();
 
-function getReplyPreview(msg: Message): string {
+function getReplyPreview(msg?: Message): string {
+  if (!msg) return '…';
   if (msg.decryptedContent?.trim()) return msg.decryptedContent.trim().slice(0, 120);
   if (msg.decryptedImageUrl || msg.imageUrl) return '📷 Photo';
   if (msg.decryptedFileName) return `📄 ${msg.decryptedFileName}`;
@@ -2873,7 +2874,6 @@ export default function App() {
           content: msg.content,
           encryptedSessionKeys: msg.encryptedSessionKeys || {},
           iv: msg.iv || '',
-          text: msg.decryptedContent || msg.content,
         }
       );
       setShowForwardModal(null);
@@ -4204,16 +4204,11 @@ export default function App() {
         }
       }
 
-      // A private reply keeps its quoted preview only when every new recipient
-      // was already allowed to read the original private message.
-      const replyPreviewSafe = !replyTarget?.isPrivate || (
-        isPrivateSend
-        && (privateVisibleTo || []).every(id => (replyTarget.visibleTo || []).includes(id))
-      );
+      // The reply preview is not saved to Firestore. The bubble builds it on the
+      // device from the decrypted original message, so no plain text is stored.
       const replyContext = replyTarget ? {
         replyToId: replyTarget.id,
         replyToSenderId: replyTarget.senderId,
-        ...(replyPreviewSafe ? { replyToPreview: getReplyPreview(replyTarget) } : {}),
       } : null;
 
       // Repeat for Image and File if present
@@ -4222,7 +4217,6 @@ export default function App() {
         chatId: selectedChatId,
         senderId: user.uid,
         receiverId: chat?.type === 'direct' ? chat?.participants?.find(p => p !== user?.uid) || null : null,
-        text: newMessage, // for raw debug/compatibility if needed
         type: imageToUse ? 'image' : fileToUse ? 'file' : 'text',
         delivered: true,
         seen: false,
@@ -4341,7 +4335,11 @@ export default function App() {
       await setDoc(msgRef, msgData);
       console.log("sendMessage: Message saved to queue successfully");
       
-      const lastMessageContent = newMessage.trim() ? newMessage : (imageToUse ? 'Image' : (fileToUse ? `File: ${fileToUse.name}` : '[Encrypted Message]'));
+      // Save only a short type label in the chat list preview, never the message
+      // text. AI assistant chats stay readable because the assistant must read them.
+      const lastMessageContent = chat?.type === 'ai'
+        ? (newMessage.trim() ? newMessage : (imageToUse ? 'Image' : (fileToUse ? 'File' : 'Message')))
+        : (imageToUse ? 'Photo' : (fileToUse ? 'File' : 'New message'));
       const previewTimestamp = Timestamp.now();
       const newUnreadCount = { ...chat?.unreadCount };
       // Only the selected recipients (and never the sender) get a notification
@@ -6098,7 +6096,7 @@ export default function App() {
                                 <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider">Online</span>
                                 <span className="text-zinc-300 mx-1">•</span>
                                 <Shield className="w-3 h-3 text-emerald-500 opacity-50" />
-                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">E2E Encrypted</span>
+                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Encrypted</span>
                               </>
                             );
                           } else if (contactStatus?.lastSeen) {
@@ -6108,7 +6106,7 @@ export default function App() {
                                 <span className="text-[10px] text-zinc-400 font-medium tracking-wider whitespace-nowrap">Last seen {timeStr}</span>
                                 <span className="text-zinc-300 mx-1">•</span>
                                 <Shield className="w-3 h-3 text-emerald-500 opacity-50" />
-                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">E2E Encrypted</span>
+                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Encrypted</span>
                               </>
                             );
                           } else if (profile?.online) {
@@ -6118,7 +6116,7 @@ export default function App() {
                                 <span className="text-[10px] text-emerald-600 font-bold uppercase tracking-wider">Online</span>
                                 <span className="text-zinc-300 mx-1">•</span>
                                 <Shield className="w-3 h-3 text-emerald-500 opacity-50" />
-                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">E2E Encrypted</span>
+                                <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Encrypted</span>
                               </>
                             );
                           } else if (profile?.lastSeen) {
@@ -6131,7 +6129,7 @@ export default function App() {
                                   <span className="text-[10px] text-zinc-400 font-medium tracking-wider whitespace-nowrap">Last seen today at {timeStr}</span>
                                   <span className="text-zinc-300 mx-1">•</span>
                                   <Shield className="w-3 h-3 text-emerald-500 opacity-50" />
-                                  <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">E2E Encrypted</span>
+                                  <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Encrypted</span>
                                 </>
                               );
                             }
@@ -6140,7 +6138,7 @@ export default function App() {
                         return (
                           <>
                             <Shield className="w-3 h-3 text-emerald-500 opacity-50" />
-                            <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">E2E Encrypted</span>
+                            <span className="truncate text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Encrypted</span>
                           </>
                         );
                       })()}
@@ -6448,7 +6446,7 @@ export default function App() {
                                     {(msg.replyToSenderId === user.uid || msg.replyToSenderId === user.email) ? 'You' : 'Contact'}
                                   </p>
                                   <p className="text-xs opacity-70 truncate max-w-[200px]">
-                                    {msg.replyToPreview || messages.find((m) => m.id === msg.replyToId)?.decryptedContent?.slice(0, 120) || '…'}
+                                    {msg.replyToPreview || getReplyPreview(messages.find((m) => m.id === msg.replyToId))}
                                   </p>
                                 </div>
                               )}
@@ -7102,14 +7100,14 @@ export default function App() {
               </div>
               <h2 className="text-2xl font-bold text-zinc-900 mb-2">{t.secureCommunication || 'Secure Communication'}</h2>
               <p className="text-zinc-500 max-w-sm">
-                {t.selectChatStartMessaging || 'Select a chat to start messaging. All conversations are protected by end-to-end encryption and real-time AI threat monitoring.'}
+                {t.selectChatStartMessaging || 'Select a chat to start messaging. Messages are encrypted, and an AI check runs on the server for suspicious content.'}
               </p>
               
               <div className="mt-12 grid grid-cols-2 gap-4 w-full max-w-md">
                 <div className="p-4 bg-zinc-50 rounded-2xl border border-zinc-100 text-left">
                   <Lock className="w-5 h-5 text-emerald-600 mb-2" />
-                  <h3 className="text-xs font-bold uppercase tracking-wider mb-1">{t.e2ee || 'E2EE'}</h3>
-                  <p className="text-[10px] text-zinc-500">{t.aesGcm || 'AES-GCM encryption ensures only you and your recipient can read messages.'}</p>
+                  <h3 className="text-xs font-bold uppercase tracking-wider mb-1">Encrypted</h3>
+                  <p className="text-[10px] text-zinc-500">{t.aesGcm || 'AES-GCM encryption protects each message in storage. Your private key stays on your device.'}</p>
                 </div>
                 <div className="p-4 bg-zinc-50 rounded-2xl border border-zinc-100 text-left">
                   <ShieldAlert className="w-5 h-5 text-emerald-600 mb-2" />
@@ -10057,14 +10055,14 @@ export default function App() {
                 </div>
                 <div className="space-y-2">
                   <h2 className="text-2xl font-bold text-white">Security Verification</h2>
-                  <p className="text-zinc-500 text-sm">This chat is protected by military-grade end-to-end encryption.</p>
+                  <p className="text-zinc-500 text-sm">This chat is encrypted in transit and at rest. AI review sends the text to our server when needed.</p>
                 </div>
 
                 <div className="w-full space-y-3">
                   <div className="p-4 bg-zinc-800/50 rounded-2xl border border-zinc-800 flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <Lock className="w-4 h-4 text-emerald-500" />
-                      <span className="text-sm text-white">E2EE Protocol</span>
+                      <span className="text-sm text-white">Message Encryption</span>
                     </div>
                     <span className="text-[10px] font-bold text-emerald-500 uppercase">AES-GCM 256</span>
                   </div>

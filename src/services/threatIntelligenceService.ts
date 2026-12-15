@@ -192,8 +192,14 @@ export class ThreatIntelligenceService {
       timestamp: serverTimestamp() as ThreatIntelligenceReport['timestamp'],
     };
 
+    // The AI explanation and incident report can quote the message text. Return
+    // them for this session only; never save that text to Firestore.
+    const storedReport: ThreatIntelligenceReport = { ...report };
+    delete storedReport.aiExplanation;
+    delete storedReport.incidentReport;
+
     try {
-      await setDoc(doc(db, 'threat_intelligence', contentHash), report);
+      await setDoc(doc(db, 'threat_intelligence', contentHash), storedReport);
     } catch (err) {
       console.error('[ThreatIntel] Cache write failed:', err);
     }

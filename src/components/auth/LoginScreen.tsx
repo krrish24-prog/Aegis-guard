@@ -146,12 +146,12 @@ const BrandPanel = () => (
       </motion.div>
       <h1 className="text-4xl font-bold text-white tracking-tight mb-3">Aegis Guard</h1>
       <p className="text-zinc-400 text-lg mb-10 max-w-sm">
-        Military-grade end-to-end encryption for secure communication.
+        Encrypted messaging with AI-powered safety checks.
       </p>
       <div className="space-y-5">
         {[
-          { icon: ShieldCheck, label: 'End-to-End Encrypted', desc: 'Messages readable only by you and recipients' },
-          { icon: Lock, label: 'Zero Knowledge', desc: 'We never have access to your keys or content' },
+          { icon: ShieldCheck, label: 'Encrypted Messages', desc: 'Encrypted in transit and at rest' },
+          { icon: Lock, label: 'Private Key on Your Device', desc: 'Your private key never leaves your device' },
         ].map(({ icon: Icon, label, desc }) => (
           <div key={label} className="flex items-start gap-4">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center shrink-0">
