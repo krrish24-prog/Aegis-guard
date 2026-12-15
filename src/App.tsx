@@ -2402,6 +2402,20 @@ export default function App() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
+  // True while the reader is at the bottom of the thread. A sent message
+  // always jumps to the bottom; an incoming message follows only in this mode.
+  const stickToBottomRef = useRef(true);
+  const forceScrollRef = useRef(false);
+  const lastScrollChatRef = useRef<string | null>(null);
+  const lastMessageIdRef = useRef<string | null>(null);
+  const scrollToLatest = (behavior: ScrollBehavior = 'auto') => {
+    const container = messagesContainerRef.current;
+    if (container) {
+      container.scrollTo({ top: container.scrollHeight, behavior });
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior });
+    }
+  };
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const uploadTasksRef = useRef<Record<string, any[]>>({});
 
@@ -3705,16 +3719,38 @@ export default function App() {
   }, [selectedChatId, user, messageLimit, chatResetTimestamps, threadReloadToken]);
 
   useEffect(() => {
-    if (messagesContainerRef.current) {
-      const container = messagesContainerRef.current;
-      const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 150;
-      if (isNearBottom) {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-      }
-    } else {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const chatChanged = lastScrollChatRef.current !== selectedChatId;
+    if (chatChanged) {
+      lastScrollChatRef.current = selectedChatId;
+      lastMessageIdRef.current = null;
+      stickToBottomRef.current = true;
     }
-  }, [messages, streamingAIMessage]);
+    const lastMessage = messages[messages.length - 1];
+    const lastId = lastMessage?.id ?? null;
+    const newLastMessage = Boolean(lastId) && lastId !== lastMessageIdRef.current;
+    const ownNewMessage = newLastMessage && lastMessage?.senderId === user?.uid;
+    lastMessageIdRef.current = lastId;
+
+    if (chatChanged || forceScrollRef.current || ownNewMessage || stickToBottomRef.current) {
+      forceScrollRef.current = false;
+      scrollToLatest('auto');
+    }
+  }, [messages, streamingAIMessage, selectedChatId, user?.uid]);
+
+  // On phone the keyboard changes the thread height. Keep the newest message
+  // in view while the reader is at the bottom.
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    let lastHeight = container.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (container.clientHeight === lastHeight) return;
+      lastHeight = container.clientHeight;
+      if (stickToBottomRef.current) scrollToLatest('auto');
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [selectedChatId]);
 
   const analyzeMessage = async (msg: Message) => {
     if (!selectedChatId || !profile || !user) return;
@@ -4403,7 +4439,9 @@ export default function App() {
       setSelectedRecipientIds([]);
       setShowRecipientPicker(false);
       showToast(isPrivateSend ? `Private message sent to ${recipientUids.size} member${recipientUids.size === 1 ? '' : 's'}` : "Message sent securely");
-      setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+      forceScrollRef.current = true;
+      scrollToLatest('auto');
+      setTimeout(() => scrollToLatest('auto'), 50);
       console.log("sendMessage: UI cleared optimistically");
       
       // KICK OFF AI ANALYSIS IN BACKGROUND AFTER SENDING
@@ -6292,6 +6330,7 @@ export default function App() {
                 className="flex-1 overflow-y-auto overflow-x-hidden p-3 md:p-6 space-y-4 md:space-y-6 flex flex-col"
                 onScroll={(e) => {
                   const target = e.target as HTMLDivElement;
+                  stickToBottomRef.current = target.scrollHeight - target.scrollTop - target.clientHeight < 120;
                   if (target.scrollTop === 0) {
                     if (messages.length >= messageLimit) {
                        setMessageLimit(prev => prev + 50);
