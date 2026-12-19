@@ -2026,53 +2026,108 @@ export default function App() {
   const [savedMessagesChatId, setSavedMessagesChatId] = useState<string | null>(null);
   const [aegisGuardChatId, setAegisGuardChatId] = useState<string | null>(null);
 
+  const AEGIS_GUARD_ID = 'aegis-guard@aegis.ai';
+
+  const specialChatId = (type: 'saved' | 'ai', uid: string) => `${type}_${uid}`;
+
+  // Creates the Saved Messages or Aegis Guard chat if it does not exist yet,
+  // and restores it if the user deleted it for themselves. Both chats use a
+  // fixed document id, so repeated taps never create duplicate chats and no
+  // extra Firestore query index is needed.
+  const ensureSpecialChat = async (type: 'saved' | 'ai', uid: string, preferredId?: string | null) => {
+    const chatId = preferredId || specialChatId(type, uid);
+    const chatRef = doc(db, 'conversations', chatId);
+    const participants = type === 'ai' ? [uid, AEGIS_GUARD_ID] : [uid];
+    const snap = await getDoc(chatRef);
+
+    if (!snap.exists()) {
+      const now = Timestamp.now();
+      await setDoc(chatRef, {
+        id: chatId,
+        participants,
+        type,
+        updatedAt: now,
+        createdAt: now,
+        lastMessage: {
+          content: type === 'ai'
+            ? 'Hi, I am Aegis Guard. Ask me anything, and I will keep answers clear, practical, and security-aware.'
+            : 'Your private space for notes and media',
+          senderId: type === 'ai' ? AEGIS_GUARD_ID : uid,
+          timestamp: now,
+        },
+      });
+    } else {
+      const data = snap.data() || {};
+      const currentParticipants: string[] = Array.isArray(data.participants) ? data.participants : [];
+      const updates: Record<string, unknown> = {};
+      const missing = participants.filter(p => !currentParticipants.includes(p));
+      if (missing.length > 0) updates.participants = arrayUnion(...missing);
+      if (data.type !== type) updates.type = type;
+      if (Array.isArray(data.deletedFor) && data.deletedFor.includes(uid)) {
+        updates.deletedFor = arrayRemove(uid);
+      }
+      if (Object.keys(updates).length > 0) {
+        await updateDoc(chatRef, updates);
+      }
+    }
+
+    if (type === 'ai') {
+      try {
+        const greetingRef = doc(db, 'conversations', chatId, 'messages', 'aegis-guard-welcome');
+        const greetingSnap = await getDoc(greetingRef);
+        if (!greetingSnap.exists()) {
+          await setDoc(greetingRef, {
+            id: greetingRef.id,
+            chatId,
+            senderId: AEGIS_GUARD_ID,
+            content: 'Hi, I am Aegis Guard. Ask me anything, and I will keep answers clear, practical, and security-aware.',
+            encryptedSessionKeys: {},
+            iv: "",
+            timestamp: Timestamp.now(),
+            delivered: true,
+            seen: false,
+          });
+        }
+      } catch (greetingError) {
+        // The greeting is optional. The chat still opens without it.
+        console.warn('Could not add the Aegis Guard greeting', greetingError);
+      }
+    }
+
+    return chatId;
+  };
+
   const openSavedMessages = async () => {
     if (!user) return;
-    const existing = chats.find(c => c.type === 'saved' && c.participants?.includes(user.uid));
-    if (existing) {
-      setSelectedChatId(existing.id);
-      setActiveSection('chats');
-      return;
-    }
-    const chatRef = savedMessagesChatId ? doc(db, 'conversations', savedMessagesChatId) : doc(collection(db, 'conversations'));
-    await setDoc(chatRef, {
-      id: chatRef.id,
-      participants: [user.uid],
-      type: 'saved',
-      deletedFor: arrayRemove(user.uid),
-      updatedAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      lastMessage: {
-        content: 'Your private space for notes and media',
-        senderId: user.uid,
-        timestamp: serverTimestamp()
-      }
-    }, { merge: true });
-    setSavedMessagesChatId(chatRef.id);
-    setSelectedChatId(chatRef.id);
+    const uid = user.uid;
+    const existing = chats.find(c => c.type === 'saved' && c.participants?.includes(uid));
+    const chatId = existing?.id || savedMessagesChatId || specialChatId('saved', uid);
+    setSavedMessagesChatId(chatId);
+    setSelectedChatId(chatId);
     setActiveSection('chats');
+    if (existing) return;
+    try {
+      await ensureSpecialChat('saved', uid, chatId);
+    } catch (error) {
+      console.error('Could not open Saved Messages:', error);
+      showToast(describeFirestoreError(error));
+    }
   };
 
   const openAegisGuardChat = async () => {
     if (!user) return;
-    const existing = chats.find(c => c.type === 'ai' && c.participants?.includes(user.uid));
-    const chatRef = existing ? doc(db, 'conversations', existing.id) : (aegisGuardChatId ? doc(db, 'conversations', aegisGuardChatId) : doc(collection(db, 'conversations')));
-    await setDoc(chatRef, {
-      id: chatRef.id,
-      participants: [user.uid, 'aegis-guard@aegis.ai'],
-      type: 'ai',
-      deletedFor: arrayRemove(user.uid),
-      updatedAt: serverTimestamp(),
-      createdAt: serverTimestamp(),
-      lastMessage: {
-        content: 'Hi, I am Aegis Guard. Ask me anything, and I will keep answers clear, practical, and security-aware.',
-        senderId: 'aegis-guard@aegis.ai',
-        timestamp: serverTimestamp()
-      }
-    }, { merge: true });
-    setAegisGuardChatId(chatRef.id);
-    setSelectedChatId(chatRef.id);
+    const uid = user.uid;
+    const existing = chats.find(c => c.type === 'ai' && c.participants?.includes(uid));
+    const chatId = existing?.id || aegisGuardChatId || specialChatId('ai', uid);
+    setAegisGuardChatId(chatId);
+    setSelectedChatId(chatId);
     setActiveSection('chats');
+    try {
+      await ensureSpecialChat('ai', uid, chatId);
+    } catch (error) {
+      console.error('Could not open the Aegis Guard chat:', error);
+      showToast(describeFirestoreError(error));
+    }
   };
 
   const t = translations[language] || translations.en;
@@ -2125,103 +2180,15 @@ export default function App() {
     }
   };
 
+  // Keep the Saved Messages and Aegis Guard chat ids in sync with the chat list.
+  // If no chat exists yet, use a fixed id; it is created when the user opens it.
   useEffect(() => {
     if (!user) return;
-
-    const initSavedMessages = async () => {
-      try {
-        const q = query(
-          collection(db, 'conversations'),
-          where('participants', 'array-contains', user.uid),
-          where('type', '==', 'saved')
-        );
-        
-        const snapshot = await getDocs(q);
-        if (snapshot.empty) {
-          const newChatRef = doc(collection(db, 'conversations'));
-          await setDoc(newChatRef, {
-            id: newChatRef.id,
-            participants: [user.uid],
-            type: 'saved',
-            updatedAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            lastMessage: {
-              content: 'Your private space for notes and media',
-              senderId: user.email.toLowerCase(),
-              timestamp: serverTimestamp()
-            }
-          });
-          setSavedMessagesChatId(newChatRef.id);
-        } else {
-          setSavedMessagesChatId(snapshot.docs[0].id);
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, 'chats');
-      }
-    };
-
-    const initAegisGuardChat = async () => {
-      if (!user?.email) return;
-      try {
-        const q = query(
-          collection(db, 'conversations'),
-          where('participants', 'array-contains', user.uid),
-          where('type', '==', 'ai')
-        );
-        
-        const snapshot = await getDocs(q);
-        const ensureGreeting = async (chatId: string) => {
-          const greetingRef = doc(db, 'conversations', chatId, 'messages', 'aegis-guard-welcome');
-          const greetingSnap = await getDoc(greetingRef);
-          if (!greetingSnap.exists()) {
-            await setDoc(greetingRef, {
-              id: greetingRef.id,
-              chatId,
-              senderId: 'aegis-guard@aegis.ai',
-              content: 'Hi, I am Aegis Guard. Ask me anything, and I will keep answers clear, practical, and security-aware.',
-              encryptedSessionKeys: {},
-              iv: "",
-              timestamp: serverTimestamp(),
-              delivered: true,
-              seen: false,
-            });
-          }
-        };
-
-        if (snapshot.empty) {
-          const newChatRef = doc(collection(db, 'conversations'));
-          await setDoc(newChatRef, {
-            id: newChatRef.id,
-            participants: [user.uid, 'aegis-guard@aegis.ai'],
-            type: 'ai',
-            updatedAt: serverTimestamp(),
-            createdAt: serverTimestamp(),
-            lastMessage: {
-              content: 'Hi, I am Aegis Guard. Ask me anything, and I will keep answers clear, practical, and security-aware.',
-              senderId: 'aegis-guard@aegis.ai',
-              timestamp: serverTimestamp()
-            }
-          });
-          await ensureGreeting(newChatRef.id);
-          setAegisGuardChatId(newChatRef.id);
-        } else {
-          const chatDoc = snapshot.docs[0];
-          await updateDoc(doc(db, 'conversations', chatDoc.id), {
-            participants: arrayUnion(user.uid, 'aegis-guard@aegis.ai'),
-            deletedFor: arrayRemove(user.uid),
-            updatedAt: serverTimestamp(),
-          });
-          await ensureGreeting(chatDoc.id);
-          setAegisGuardChatId(chatDoc.id);
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, 'chats');
-      }
-    };
-
-    initSavedMessages();
-    initAegisGuardChat();
-  }, [user]);
+    const saved = chats.find(c => c.type === 'saved' && c.participants?.includes(user.uid));
+    const ai = chats.find(c => c.type === 'ai' && c.participants?.includes(user.uid));
+    setSavedMessagesChatId(saved?.id || specialChatId('saved', user.uid));
+    setAegisGuardChatId(ai?.id || specialChatId('ai', user.uid));
+  }, [chats, user]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setMeetingStatusTime(Date.now()), 30_000);
@@ -3681,35 +3648,63 @@ export default function App() {
       }
     };
 
-    const sharedQuery = query(
-      collection(db, 'conversations', selectedChatId, 'messages'),
-      orderBy('timestamp', 'desc'),
-      limit(messageLimit)
-    );
-    const unsubscribeShared = onSnapshot(sharedQuery, (snapshot) => {
-      sharedMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data(), source: 'messages' } as Message));
-      void renderThread();
-    }, (error) => {
-      if (error.code === 'unavailable') {
-        setFirestoreError("Could not connect to the security database. Please check your internet connection.");
-      }
-      handleFirestoreError(error, OperationType.LIST, `chats/${selectedChatId}/messages`);
-    });
+    let unsubscribeShared = () => {};
+    let unsubscribePrivate = () => {};
 
-    // The array-contains filter is required by the security rules: without it a
-    // list read of private_messages is denied for everyone.
-    const privateQuery = query(
-      collection(db, 'conversations', selectedChatId, 'private_messages'),
-      where('visibleTo', 'array-contains', user.uid)
-    );
-    const unsubscribePrivate = onSnapshot(privateQuery, (snapshot) => {
-      privateMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data(), source: 'private_messages' } as Message));
-      void renderThread();
-    }, (error) => {
-      // Until the updated rules are deployed this collection is unreadable; the
-      // shared thread must keep working, so only log it.
-      console.warn('Selective recipient messages unavailable:', error?.code || error);
-    });
+    const startListeners = async () => {
+      // Saved Messages and Aegis Guard open right away with a local chat object.
+      // Messages rules read the parent conversation, so make sure it exists
+      // before the listeners start. A permission error here would stop the
+      // listeners for good and the thread would stay empty.
+      const isSavedChat = selectedChatId === savedMessagesChatId
+        || (!!user && selectedChatId === specialChatId('saved', user.uid));
+      const isAiChat = selectedChatId === aegisGuardChatId
+        || (!!user && selectedChatId === specialChatId('ai', user.uid));
+      if (user && (isSavedChat || isAiChat)) {
+        try {
+          const conversationRef = doc(db, 'conversations', selectedChatId);
+          const conversationSnap = await getDoc(conversationRef);
+          if (disposed) return;
+          if (!conversationSnap.exists()) {
+            await ensureSpecialChat(isAiChat ? 'ai' : 'saved', user.uid, selectedChatId);
+          }
+        } catch (error) {
+          console.warn('Could not prepare this conversation:', error);
+        }
+      }
+      if (disposed) return;
+
+      const sharedQuery = query(
+        collection(db, 'conversations', selectedChatId, 'messages'),
+        orderBy('timestamp', 'desc'),
+        limit(messageLimit)
+      );
+      unsubscribeShared = onSnapshot(sharedQuery, (snapshot) => {
+        sharedMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data(), source: 'messages' } as Message));
+        void renderThread();
+      }, (error) => {
+        if (error.code === 'unavailable') {
+          setFirestoreError("Could not connect to the security database. Please check your internet connection.");
+        }
+        handleFirestoreError(error, OperationType.LIST, `chats/${selectedChatId}/messages`);
+      });
+
+      // The array-contains filter is required by the security rules: without it a
+      // list read of private_messages is denied for everyone.
+      const privateQuery = query(
+        collection(db, 'conversations', selectedChatId, 'private_messages'),
+        where('visibleTo', 'array-contains', user.uid)
+      );
+      unsubscribePrivate = onSnapshot(privateQuery, (snapshot) => {
+        privateMessages = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data(), source: 'private_messages' } as Message));
+        void renderThread();
+      }, (error) => {
+        // Until the updated rules are deployed this collection is unreadable; the
+        // shared thread must keep working, so only log it.
+        console.warn('Selective recipient messages unavailable:', error?.code || error);
+      });
+    };
+    void startListeners();
 
     return () => {
       disposed = true;
@@ -3968,7 +3963,7 @@ export default function App() {
 
     // Never silently fall back to "everyone" when the sender picked
     // "Selected members" but forgot to check anyone.
-    const activeChat = chats.find(c => c.id === selectedChatId);
+    const activeChat = selectedChat || chats.find(c => c.id === selectedChatId);
     if (activeChat?.type === 'group' && selectiveMode && selectedRecipientIds.length === 0) {
       showToast('Choose at least one member, or switch back to Everyone.');
       return;
@@ -3983,9 +3978,15 @@ export default function App() {
     // Inside the function, use imageToUse and fileToUse instead of selectedImage/selectedFile
     // Remember to update msgData references accordingly.
     
-    // Allow sending even if 'chats' hasn't updated yet, use selectedChatId directly
-    const chat = chats.find(c => c.id === selectedChatId);
-    // If not found in chats array, assume it's a new or temporary chat and proceed
+    // Allow sending even if 'chats' hasn't updated yet. Use the selected chat,
+    // including the fallback object for Saved Messages and Aegis Guard.
+    const chat = selectedChat || chats.find(c => c.id === selectedChatId);
+    if (chat && (chat.type === 'saved' || chat.type === 'ai') && !chats.some(c => c.id === chat.id)) {
+      // Make sure the chat document exists before the first message is written.
+      await ensureSpecialChat(chat.type, user.uid, chat.id).catch(error => {
+        console.error('Could not prepare this chat:', error);
+      });
+    }
     console.log("sendMessage: Chat found in state:", !!chat);
     
     // Recalculate recipient if possible, otherwise rely on selectedChatId context
@@ -5250,7 +5251,32 @@ export default function App() {
 
   // --- Render Helpers ---
 
-  const selectedChat = useMemo(() => chats.find(c => c.id === selectedChatId), [chats, selectedChatId]);
+  const selectedChat = useMemo(() => {
+    const found = chats.find(c => c.id === selectedChatId);
+    if (found) return found;
+    if (!selectedChatId || !user) return undefined;
+    // Open Saved Messages and Aegis Guard at once, even before the chat list
+    // snapshot arrives or while the chat document is still being created.
+    if (selectedChatId === savedMessagesChatId || selectedChatId === specialChatId('saved', user.uid)) {
+      return {
+        id: selectedChatId,
+        type: 'saved',
+        participants: [user.uid],
+        deletedFor: [],
+        updatedAt: Timestamp.now(),
+      } as Chat;
+    }
+    if (selectedChatId === aegisGuardChatId || selectedChatId === specialChatId('ai', user.uid)) {
+      return {
+        id: selectedChatId,
+        type: 'ai',
+        participants: [user.uid, AEGIS_GUARD_ID],
+        deletedFor: [],
+        updatedAt: Timestamp.now(),
+      } as Chat;
+    }
+    return undefined;
+  }, [chats, selectedChatId, user, savedMessagesChatId, aegisGuardChatId]);
 
   useEffect(() => {
     if (!showParticipants || !user || selectedChat?.type !== 'group') return;
