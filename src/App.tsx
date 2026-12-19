@@ -3847,8 +3847,10 @@ export default function App() {
 
       if (!res.ok) {
         setStreamingAIMessage(null);
-        await saveAIResponse(localFallbackResponse());
-        showToast("AI cloud unavailable. Using prototype response.");
+        const errorBody = await res.json().catch(() => null);
+        const reason = typeof errorBody?.error === "string" ? errorBody.error : "";
+        await saveAIResponse(reason || localFallbackResponse());
+        showToast(reason ? "AI Error: " + reason : "AI cloud unavailable. Using prototype response.");
         return;
       }
       

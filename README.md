@@ -73,7 +73,8 @@ through the existing `/api/storage/files/...` download route when the
 1. Upload the `github deploy AP` folder to a private GitHub repository.
 2. In Render, create a Blueprint from the repository.
 3. Enter `NVIDIA_API_KEY`, `B2_KEY_ID`, and `B2_APPLICATION_KEY` when Render
-   requests them. Set `B2_BUCKET_NAME` and `B2_REGION` in `render.yaml` to match
+   requests them. Paste the NVIDIA key exactly as shown on build.nvidia.com
+   (it starts with `nvapi-`). Do not add quotes, spaces, or `Bearer`. Set `B2_BUCKET_NAME` and `B2_REGION` in `render.yaml` to match
    your bucket.
 4. Deploy the service.
 

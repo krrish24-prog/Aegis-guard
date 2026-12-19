@@ -141,8 +141,20 @@ const appwriteEndpointCandidates = () => {
 type AiClient =
   | { type: "nvidia"; apiKey: string; url: string; model: string };
 
+// Render env values are easy to break with quotes, spaces, a newline or a "Bearer " prefix.
+const sanitizeApiKey = (value?: string) =>
+  (value || "")
+    .trim()
+    .replace(/^["']+|["']+$/g, "")
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+
 const getAIClient = (): AiClient | null => {
-  if (process.env.NVIDIA_API_KEY) {
+  const apiKey = sanitizeApiKey(process.env.NVIDIA_API_KEY);
+  if (apiKey) {
+    if (!apiKey.startsWith("nvapi-")) {
+      console.warn("NVIDIA_API_KEY does not start with nvapi-. Check the Render value.");
+    }
     const model = resolveNvidiaModel();
     if (process.env.NVIDIA_MODEL && process.env.NVIDIA_MODEL !== model) {
       console.warn(`NVIDIA_MODEL ${process.env.NVIDIA_MODEL} is retired; using ${model} instead.`);
@@ -150,7 +162,7 @@ const getAIClient = (): AiClient | null => {
     console.log(`NVIDIA API key loaded; using model ${model}`);
     return {
       type: "nvidia",
-      apiKey: process.env.NVIDIA_API_KEY,
+      apiKey,
       url: process.env.NVIDIA_API_URL || DEFAULT_NVIDIA_URL,
       model,
     };
@@ -189,6 +201,9 @@ const userFacingAiError = (error: any) => {
   }
   if (error?.status === 429) {
     return "AI service quota is temporarily exhausted. Please wait a moment and try again.";
+  }
+  if (error?.status === 401 || error?.status === 403) {
+    return "The AI key was rejected. Please check the Render NVIDIA_API_KEY setting and use a fresh, valid key from build.nvidia.com.";
   }
   if (error?.status === 404) {
     return "The configured AI model is not available. Please check the Render NVIDIA_MODEL setting.";
@@ -842,16 +857,18 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         return res.status(400).json({ error: "Message or image is required." });
       }
 
+      // Open the stream only after NVIDIA accepts the request. A bad key or quota
+      // error then returns a real HTTP error status instead of an empty 200 stream.
+      const response = await createNvidiaCompletion({ messages, stream: true });
+      if (!response.body) {
+        throw new Error("NVIDIA stream body unavailable");
+      }
+
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
         'Connection': 'keep-alive'
       });
-
-      const response = await createNvidiaCompletion({ messages, stream: true });
-      if (!response.body) {
-        throw new Error("NVIDIA stream body unavailable");
-      }
 
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
@@ -893,7 +910,8 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
                 isQuotaError: true
               });
           } else {
-              res.status(error?.status === 410 ? 503 : 500).json({ error: userFacingAiError(error) });
+              const status = error?.status === 410 || error?.status === 401 || error?.status === 403 ? 503 : 500;
+              res.status(status).json({ error: userFacingAiError(error) });
           }
       } else {
           res.write(`data: ${JSON.stringify({ error: userFacingAiError(error) })}\n\n`);
