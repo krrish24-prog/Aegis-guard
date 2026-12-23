@@ -2012,7 +2012,7 @@ export default function App() {
   const callTimeoutRef = useRef<number | null>(null);
   const endingCallRef = useRef(false);
   const [uploadProgressRecord, setUploadProgressRecord] = useState<Record<string, number>>({});
-  const [theme, setTheme] = useState<'light' | 'dark' | 'glow'>('dark');
+  const [theme, setTheme] = useState<'light' | 'dark' | 'glow'>('light');
   const [toast, setToast] = useState<{message: string, show: boolean}>({message: '', show: false});
   const [isEnablingPush, setIsEnablingPush] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
@@ -2622,7 +2622,7 @@ export default function App() {
                 email: u.email?.toLowerCase() || '',
                 photoURL: publicData.photoURL || '', online: true, publicKey,
               } as UserProfile);
-              setTheme((publicData.theme as UserProfile['theme']) || 'dark');
+              setTheme((publicData.theme as UserProfile['theme']) || 'light');
               setLanguage((publicData.language as Language) || 'en');
               setVishingProtection(publicData.securitySettings?.vishingProtection ?? true);
 
@@ -8158,7 +8158,7 @@ export default function App() {
                           {['light', 'dark', 'glow'].map((thm) => (
                             <button
                               key={thm}
-                              onClick={() => setTheme(thm as any)}
+                              onClick={() => void updateTheme(thm as 'light' | 'dark' | 'glow')}
                               className={cn(
                                 "p-4 rounded-2xl border transition-all text-center capitalize text-sm font-bold",
                                 theme === thm 
