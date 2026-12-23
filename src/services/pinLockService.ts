@@ -152,7 +152,8 @@ export class PinLockService {
 
   /** Turn the lock off and put the plain key back for this device. */
   static async disablePin(userId: string, pin: string): Promise<boolean> {
-    const pair = (await this.unlock(userId, pin)) || unlocked.get(userId);
+    // The PIN must be correct. Never fall back to keys already in memory.
+    const pair = await this.unlock(userId, pin);
     if (!pair) return false;
     writeLocal(`${PRIV_PREFIX}${userId}`, pair.privateKey);
     writeLocal(`${PUB_PREFIX}${userId}`, pair.publicKey);
