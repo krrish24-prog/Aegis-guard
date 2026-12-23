@@ -1928,7 +1928,7 @@ export default function App() {
     setChats(prev => prev.map(c => c.id === chat.id ? { ...c, aiReview: next } : c));
     try {
       await updateDoc(doc(db, 'conversations', chat.id), { aiReview: next });
-      showToast(next ? 'AI safety check is on for this chat' : 'AI check is off. This chat is end-to-end encrypted.');
+      showToast(next ? 'AI safety check is on for this chat' : 'AI check is off for this chat. Message text stays on the devices.');
     } catch (error) {
       console.error('Could not change the AI check setting:', error);
       setChats(prev => prev.map(c => c.id === chat.id ? { ...c, aiReview: !next } : c));
@@ -6347,7 +6347,7 @@ export default function App() {
                       )}
                       title={selectedChat.aiReview === false
                         ? 'AI safety check is off for this chat. Message text stays on the devices. Click to turn it on.'
-                        : 'AI safety check is on for this chat. Click to turn it off and make this chat end-to-end only.'}
+                        : 'AI safety check is on for this chat. Click to turn it off. The message text then stays on the devices.'}
                     >
                       {selectedChat.aiReview === false
                         ? <Lock className="w-3.5 h-3.5" />
@@ -8245,7 +8245,10 @@ export default function App() {
                                 <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>Passwordless secure login</p>
                               </div>
                             </div>
-                            <button onClick={() => alert('Passkey configuration initiated. Follow browser prompts.')} className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}>Setup</button>
+                            <span className={cn(
+                              "px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider",
+                              theme === 'glow' ? "bg-emerald-900/40 text-emerald-400" : "bg-zinc-200 text-zinc-500"
+                            )}>Coming soon</span>
                           </div>
                           <div className={cn(
                             "p-4 rounded-2xl border flex items-center justify-between transition-all",
