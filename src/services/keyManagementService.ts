@@ -1,6 +1,7 @@
 import { db } from '../firebase';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { EncryptionService } from './encryptionService';
+import { PinLockService } from './pinLockService';
 import type { KeyMetadata } from '../types';
 import { AuditLogService } from './auditLogService';
 
@@ -34,6 +35,8 @@ export class KeyManagementService {
   }
 
   static async rotateKeys(userId: string): Promise<{ publicKey: string; fingerprint: string }> {
+    // Drop a PIN lock too, or the old key would come back on unlock.
+    PinLockService.clearPin(userId);
     localStorage.removeItem(`aegis_rsa_private_key_${userId}`);
     localStorage.removeItem(`aegis_rsa_public_key_${userId}`);
 

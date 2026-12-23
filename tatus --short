@@ -1,0 +1,291 @@
+[1mdiff --git a/render.yaml b/render.yaml[m
+[1mindex 4eb44c3..1ff55bd 100644[m
+[1m--- a/render.yaml[m
+[1m+++ b/render.yaml[m
+[36m@@ -35,11 +35,11 @@[m [mservices:[m
+         sync: false[m
+       - key: APPWRITE_BUCKET_ID[m
+         value: aegis-media[m
+[31m-      - key: GOOGLE_CALENDAR_ID[m
+[31m-        value: primary[m
+[31m-      - key: GOOGLE_SERVICE_ACCOUNT_EMAIL[m
+[32m+[m[32m      - key: ZOOM_ACCOUNT_ID[m
+         sync: false[m
+[31m-      - key: GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY[m
+[32m+[m[32m      - key: ZOOM_CLIENT_ID[m
+         sync: false[m
+[31m-      - key: GOOGLE_CALENDAR_IMPERSONATE[m
+[32m+[m[32m      - key: ZOOM_CLIENT_SECRET[m
+[32m+[m[32m        sync: false[m
+[32m+[m[32m      - key: ZOOM_HOST_USER_ID[m
+         sync: false[m
+[1mdiff --git a/server.ts b/server.ts[m
+[1mindex 769514b..1b2c913 100644[m
+[1m--- a/server.ts[m
+[1m+++ b/server.ts[m
+[36m@@ -66,10 +66,10 @@[m [mconst APPWRITE_ENDPOINT = (process.env.APPWRITE_ENDPOINT || "https://cloud.appwr[m
+ const APPWRITE_PROJECT_ID = process.env.APPWRITE_PROJECT_ID || "";[m
+ const APPWRITE_API_KEY = process.env.APPWRITE_API_KEY || "";[m
+ const APPWRITE_BUCKET_ID = process.env.APPWRITE_BUCKET_ID || "aegis-media";[m
+[31m-const GOOGLE_CALENDAR_ID = process.env.GOOGLE_CALENDAR_ID || "primary";[m
+[31m-const GOOGLE_SERVICE_ACCOUNT_EMAIL = process.env.GOOGLE_SERVICE_ACCOUNT_EMAIL || "";[m
+[31m-const GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY = (process.env.GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY || "").replace(/\\n/g, "\n");[m
+[31m-const GOOGLE_CALENDAR_IMPERSONATE = process.env.GOOGLE_CALENDAR_IMPERSONATE || "";[m
+[32m+[m[32mconst ZOOM_ACCOUNT_ID = process.env.ZOOM_ACCOUNT_ID || "";[m
+[32m+[m[32mconst ZOOM_CLIENT_ID = process.env.ZOOM_CLIENT_ID || "";[m
+[32m+[m[32mconst ZOOM_CLIENT_SECRET = process.env.ZOOM_CLIENT_SECRET || "";[m
+[32m+[m[32mconst ZOOM_HOST_USER_ID = process.env.ZOOM_HOST_USER_ID || "";[m
+ [m
+ const appwriteEndpointCandidates = () => {[m
+   const endpoints = new Set<string>();[m
+[36m@@ -254,96 +254,57 @@[m [masync function startServer() {[m
+     throw new Error(`Appwrite request failed on all endpoints. ${errors.join(" | ")}`);[m
+   };[m
+ [m
+[31m-  const base64Url = (input: string | Buffer) =>[m
+[31m-    Buffer.from(input).toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");[m
+[31m-[m
+[31m-  const getGoogleAccessToken = async () => {[m
+[31m-    if (!GOOGLE_SERVICE_ACCOUNT_EMAIL || !GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY) {[m
+[31m-      throw new Error("Google Meet is not configured on the server.");[m
+[32m+[m[32m  const getZoomAccessToken = async () => {[m
+[32m+[m[32m    if (!ZOOM_ACCOUNT_ID || !ZOOM_CLIENT_ID || !ZOOM_CLIENT_SECRET || !ZOOM_HOST_USER_ID) {[m
+[32m+[m[32m      throw new Error("Zoom is not configured on the server. Add the Zoom account ID, client ID, client secret, and host user ID.");[m
+     }[m
+ [m
+[31m-    const now = Math.floor(Date.now() / 1000);[m
+[31m-    const header = { alg: "RS256", typ: "JWT" };[m
+[31m-    const claimSet: Record<string, unknown> = {[m
+[31m-      iss: GOOGLE_SERVICE_ACCOUNT_EMAIL,[m
+[31m-      scope: "https://www.googleapis.com/auth/calendar.events",[m
+[31m-      aud: "https://oauth2.googleapis.com/token",[m
+[31m-      exp: now + 3600,[m
+[31m-      iat: now,[m
+[31m-    };[m
+[31m-    if (GOOGLE_CALENDAR_IMPERSONATE) {[m
+[31m-      claimSet.sub = GOOGLE_CALENDAR_IMPERSONATE;[m
+[31m-    }[m
+[31m-[m
+[31m-    const unsigned = `${base64Url(JSON.stringify(header))}.${base64Url(JSON.stringify(claimSet))}`;[m
+[31m-    const signature = crypto.createSign("RSA-SHA256").update(unsigned).sign(GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY);[m
+[31m-    const assertion = `${unsigned}.${base64Url(signature)}`;[m
+[31m-[m
+[31m-    const tokenRes = await fetch("https://oauth2.googleapis.com/token", {[m
+[32m+[m[32m    const credentials = Buffer.from(`${ZOOM_CLIENT_ID}:${ZOOM_CLIENT_SECRET}`).toString("base64");[m
+[32m+[m[32m    const tokenRes = await fetch(`https://zoom.us/oauth/token?grant_type=account_credentials&account_id=${encodeURIComponent(ZOOM_ACCOUNT_ID)}`, {[m
+       method: "POST",[m
+[31m-      headers: { "Content-Type": "application/x-www-form-urlencoded" },[m
+[31m-      body: new URLSearchParams({[m
+[31m-        grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",[m
+[31m-        assertion,[m
+[31m-      }),[m
+[32m+[m[32m      headers: { Authorization: `Basic ${credentials}` },[m
+     });[m
+ [m
+     const tokenText = await tokenRes.text();[m
+     if (!tokenRes.ok) {[m
+[31m-      throw new Error(`Google token request failed (${tokenRes.status}): ${tokenText}`);[m
+[32m+[m[32m      throw new Error(`Zoom token request failed (${tokenRes.status}): ${tokenText}`);[m
+     }[m
+     const token = JSON.parse(tokenText);[m
+     return token.access_token as string;[m
+   };[m
+ [m
+[31m-  const createGoogleMeetEvent = async (params: {[m
+[32m+[m[32m  const createZoomMeeting = async (params: {[m
+     title: string;[m
+     scheduledAt: string;[m
+[31m-    guests?: Array<{ name?: string; contactDetail?: string }>;[m
+   }) => {[m
+[31m-    const accessToken = await getGoogleAccessToken();[m
+[32m+[m[32m    const accessToken = await getZoomAccessToken();[m
+     const start = new Date(params.scheduledAt);[m
+     if (Number.isNaN(start.getTime())) {[m
+       throw new Error("Invalid scheduled date/time.");[m
+     }[m
+[31m-    const end = new Date(start.getTime() + 60 * 60 * 1000);[m
+[31m-    const attendees = (params.guests || [])[m
+[31m-      .map((guest) => String(guest.contactDetail || "").trim())[m
+[31m-      .filter((detail) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(detail))[m
+[31m-      .map((email) => ({ email }));[m
+[31m-[m
+[31m-    const eventRes = await fetch([m
+[31m-      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(GOOGLE_CALENDAR_ID)}/events?conferenceDataVersion=1&sendUpdates=all`,[m
+[31m-      {[m
+[31m-        method: "POST",[m
+[31m-        headers: {[m
+[31m-          Authorization: `Bearer ${accessToken}`,[m
+[31m-          "Content-Type": "application/json",[m
+[31m-        },[m
+[31m-        body: JSON.stringify({[m
+[31m-          summary: params.title || "Aegis Meeting",[m
+[31m-          start: { dateTime: start.toISOString() },[m
+[31m-          end: { dateTime: end.toISOString() },[m
+[31m-          attendees,[m
+[31m-          conferenceData: {[m
+[31m-            createRequest: {[m
+[31m-              requestId: crypto.randomUUID(),[m
+[31m-              conferenceSolutionKey: { type: "hangoutsMeet" },[m
+[31m-            },[m
+[31m-          },[m
+[31m-        }),[m
+[31m-      }[m
+[31m-    );[m
+[32m+[m[32m    const meetingRes = await fetch(`https://api.zoom.us/v2/users/${encodeURIComponent(ZOOM_HOST_USER_ID)}/meetings`, {[m
+[32m+[m[32m      method: "POST",[m
+[32m+[m[32m      headers: {[m
+[32m+[m[32m        Authorization: `Bearer ${accessToken}`,[m
+[32m+[m[32m        "Content-Type": "application/json",[m
+[32m+[m[32m      },[m
+[32m+[m[32m      body: JSON.stringify({[m
+[32m+[m[32m        topic: params.title || "Aegis Meeting",[m
+[32m+[m[32m        type: 2,[m
+[32m+[m[32m        start_time: start.toISOString(),[m
+[32m+[m[32m        duration: 60,[m
+[32m+[m[32m        settings: { waiting_room: true },[m
+[32m+[m[32m      }),[m
+[32m+[m[32m    });[m
+ [m
+[31m-    const eventText = await eventRes.text();[m
+[31m-    if (!eventRes.ok) {[m
+[31m-      throw new Error(`Google Calendar event failed (${eventRes.status}): ${eventText}`);[m
+[32m+[m[32m    const meetingText = await meetingRes.text();[m
+[32m+[m[32m    if (!meetingRes.ok) {[m
+[32m+[m[32m      throw new Error(`Zoom meeting creation failed (${meetingRes.status}): ${meetingText}`);[m
+     }[m
+[31m-    const event = JSON.parse(eventText);[m
+[32m+[m[32m    const meeting = JSON.parse(meetingText);[m
+     return {[m
+[31m-      eventId: event.id,[m
+[31m-      htmlLink: event.htmlLink,[m
+[31m-      meetLink: event.hangoutLink || event.conferenceData?.entryPoints?.find((entry: any) => entry.entryPointType === "video")?.uri,[m
+[32m+[m[32m      meetingId: String(meeting.id),[m
+[32m+[m[32m      meetingLink: meeting.join_url as string,[m
+     };[m
+   };[m
+ [m
+[36m@@ -572,15 +533,14 @@[m [masync function startServer() {[m
+     try {[m
+       const title = cleanText(req.body?.title, 200) || "Aegis Meeting";[m
+       const scheduledAt = cleanText(req.body?.scheduledAt, 100);[m
+[31m-      const guests = Array.isArray(req.body?.guests) ? req.body.guests.slice(0, 50) : [];[m
+[31m-      const result = await createGoogleMeetEvent({ title, scheduledAt, guests });[m
+[31m-      if (!result.meetLink) {[m
+[31m-        return res.status(502).json({ error: "Google created the event but did not return a Meet link.", details: result });[m
+[32m+[m[32m      const result = await createZoomMeeting({ title, scheduledAt });[m
+[32m+[m[32m      if (!result.meetingLink) {[m
+[32m+[m[32m        return res.status(502).json({ error: "Zoom created the meeting but did not return a join link.", details: result });[m
+       }[m
+       res.json(result);[m
+     } catch (error: any) {[m
+[31m-      console.error("Google Meet create error:", error);[m
+[31m-      res.status(500).json({ error: error.message || "Google Meet creation failed" });[m
+[32m+[m[32m      console.error("Zoom meeting create error:", error);[m
+[32m+[m[32m      res.status(500).json({ error: error.message || "Zoom meeting creation failed" });[m
+     }[m
+   });[m
+ [m
+[1mdiff --git a/src/App.tsx b/src/App.tsx[m
+[1mindex da9b661..5d7be27 100644[m
+[1m--- a/src/App.tsx[m
+[1m+++ b/src/App.tsx[m
+[36m@@ -363,8 +363,7 @@[m [minterface ScheduledEvent {[m
+   participants: string[];[m
+   guestAttendees?: { name: string; contactDetail: string }[];[m
+   meetingLink?: string;[m
+[31m-  googleEventId?: string;[m
+[31m-  googleCalendarLink?: string;[m
+[32m+[m[32m  providerMeetingId?: string;[m
+   status: 'scheduled' | 'cancelled' | 'completed';[m
+ }[m
+ [m
+[36m@@ -1475,7 +1474,7 @@[m [mexport default function App() {[m
+     try {[m
+       const eventRef = doc(collection(db, 'scheduled_events'));[m
+       const scheduledAt = new Date(`${scheduleDate}T${scheduleTime}`);[m
+[31m-      let meetDetails: { meetLink?: string; eventId?: string; htmlLink?: string } = {};[m
+[32m+[m[32m      let meetingDetails: { meetingLink?: string; meetingId?: string } = {};[m
+       if (showScheduleModal === 'meeting') {[m
+         const meetRes = await authenticatedFetch('/api/meet/create', {[m
+           method: 'POST',[m
+[36m@@ -1487,9 +1486,9 @@[m [mexport default function App() {[m
+         });[m
+         const meetPayload = await meetRes.json().catch(() => ({}));[m
+         if (!meetRes.ok) {[m
+[31m-          throw new Error(meetPayload.error || 'Google Meet link could not be created.');[m
+[32m+[m[32m          throw new Error(meetPayload.error || 'Zoom meeting could not be created.');[m
+         }[m
+[31m-        meetDetails = meetPayload;[m
+[32m+[m[32m        meetingDetails = meetPayload;[m
+       }[m
+       [m
+       const newEvent: ScheduledEvent = {[m
+[36m@@ -1500,15 +1499,14 @@[m [mexport default function App() {[m
+         scheduledAt: Timestamp.fromDate(scheduledAt),[m
+         participants: [user.uid], // Start with creator, can add more logic later[m
+         guestAttendees: scheduleGuests,[m
+[31m-        meetingLink: meetDetails.meetLink,[m
+[31m-        googleEventId: meetDetails.eventId,[m
+[31m-        googleCalendarLink: meetDetails.htmlLink,[m
+[32m+[m[32m        meetingLink: meetingDetails.meetingLink,[m
+[32m+[m[32m        providerMeetingId: meetingDetails.meetingId,[m
+         status: 'scheduled'[m
+       };[m
+ [m
+       await setDoc(eventRef, newEvent);[m
+[31m-      if (meetDetails.meetLink) {[m
+[31m-        showToast('Google Meet link created');[m
+[32m+[m[32m      if (meetingDetails.meetingLink) {[m
+[32m+[m[32m        showToast('Zoom meeting created');[m
+       }[m
+       setShowScheduleModal(null);[m
+       setScheduleTitle('');[m
+[36m@@ -4924,16 +4922,13 @@[m [mexport default function App() {[m
+       </button>[m
+ [m
+       <button [m
+[31m-        onClick={() => showComingSoonNotice('Meetings')}[m
+[32m+[m[32m        onClick={() => setActiveSection('meetings')}[m
+         title={t.meetings}[m
+         className={cn([m
+           "flex flex-col items-center gap-1 transition-all duration-300 relative",[m
+           activeSection === 'meetings' ? "text-emerald-500 scale-110" : "text-zinc-500 hover:text-zinc-300"[m
+         )}[m
+       >[m
+[31m-        <span className="absolute -top-2 -right-7 z-10">[m
+[31m-          <ComingSoonBadge compact />[m
+[31m-        </span>[m
+         <div className={cn([m
+           "p-2 rounded-xl transition-all",[m
+           activeSection === 'meetings' && theme === 'glow' && "glow-emerald-side animate-glow"[m
+[36m@@ -6408,7 +6403,6 @@[m [mexport default function App() {[m
+         <div className="flex items-center justify-between">[m
+           <div className="flex items-center gap-3">[m
+             <h2 className="text-2xl font-bold text-zinc-900">{t.meetings}</h2>[m
+[31m-            <ComingSoonBadge />[m
+           </div>[m
+           <div className="flex gap-3">[m
+             <button [m
+[36m@@ -6420,12 +6414,11 @@[m [mexport default function App() {[m
+               <ComingSoonBadge compact />[m
+             </button>[m
+             <button [m
+[31m-              onClick={() => showComingSoonNotice('Meeting integration')}[m
+[32m+[m[32m              onClick={() => setShowScheduleModal('meeting')}[m
+               className="px-4 py-2 bg-indigo-50 text-indigo-600 rounded-xl text-xs font-bold hover:bg-indigo-100 transition-all flex items-center gap-2"[m
+             >[m
+               <Video className="w-4 h-4" />[m
+               Schedule Meeting[m
+[31m-              <ComingSoonBadge compact />[m
+             </button>[m
+           </div>[m
+         </div>[m
+[36m@@ -6468,7 +6461,7 @@[m [mexport default function App() {[m
+                           className="flex items-center gap-1 text-indigo-600 font-bold hover:underline"[m
+                         >[m
+                           <ExternalLink className="w-4 h-4" />[m
+[31m-                          <span>Google Meet</span>[m
+[32m+[m[32m                          <span>Zoom Meeting</span>[m
+                         </a>[m
+                       )}[m
+                     </div>[m

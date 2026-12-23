@@ -1,4 +1,5 @@
 import { authenticatedFetch } from './apiClient';
+import { PinLockService } from './pinLockService';
 
 /**
  * True E2EE Service for Aegis Guard
@@ -38,6 +39,16 @@ export class EncryptionService {
   static async getOrCreateKeyPair(userId: string, existingPublicKey?: string): Promise<{ publicKey: string; privateKey: string }> {
     if (!window.crypto?.subtle) {
       throw new Error("Web Crypto is unavailable. Open Aegis Guard over HTTPS in a normal browser tab.");
+    }
+
+    // PIN lock (optional, off by default). When the device key is locked, the
+    // key comes from the unlock screen and never from plain storage.
+    if (PinLockService.hasPin(userId)) {
+      const ready = PinLockService.getUnlockedKeys(userId);
+      if (ready) return ready;
+      const opened = await PinLockService.promptForUnlock(userId);
+      if (opened) return opened;
+      throw new Error("Your encryption key is locked with your PIN.");
     }
 
     const remembered = this.memoryKeys.get(userId);
@@ -113,6 +124,8 @@ export class EncryptionService {
 
   /** Clears stored and in-memory keys so the next call generates a fresh pair. */
   static resetKeyPair(userId: string): void {
+    // A PIN lock would restore the old key, so clear it with the reset.
+    PinLockService.clearPin(userId);
     this.removeStorage(`${this.STORAGE_PUBLIC_KEY}_${userId}`);
     this.removeStorage(`${this.STORAGE_PRIVATE_KEY}_${userId}`);
     this.memoryKeys.delete(userId);

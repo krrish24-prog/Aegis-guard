@@ -1,0 +1,5 @@
+{
+    "chat.planAgent.defaultModel": "kimi-k2.6 (nvidia-nim)",
+    "inlineChat.defaultModel": "kimi-k2.6 (nvidia-nim)",
+    "nvidia-nim.showReasoning": true
+}

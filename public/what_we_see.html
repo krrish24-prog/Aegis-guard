@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>What We Can and Cannot See - Aegis Guard</title>
+  <style>
+    body { margin: 0; font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif; line-height: 1.7; color: #18181b; background: #f4f4f5; }
+    .container { max-width: 860px; margin: 0 auto; padding: 40px 20px; }
+    article { background: #fff; border: 1px solid #e4e4e7; border-radius: 18px; padding: 36px; box-shadow: 0 16px 40px rgba(24,24,27,.06); }
+    a { color: #059669; font-weight: 700; text-decoration: none; }
+    h1 { margin: 12px 0 8px; font-size: 2.2rem; color: #064e3b; }
+    h2 { margin-top: 28px; font-size: 1.15rem; color: #065f46; }
+    p, li { color: #3f3f46; }
+    .meta { color: #71717a; font-size: .95rem; }
+    .notice { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 14px; padding: 14px 16px; color: #065f46; }
+    .warn { background: #fffbeb; border: 1px solid #fde68a; border-radius: 14px; padding: 14px 16px; color: #78350f; }
+    figure { margin: 24px 0; overflow-x: auto; }
+    figcaption { color: #71717a; font-size: .85rem; text-align: center; margin-top: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: .95rem; margin-top: 12px; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid #e4e4e7; }
+    th { color: #065f46; }
+    svg { max-width: 100%; height: auto; }
+  </style>
+</head>
+<body>
+  <main class="container">
+    <article>
+      <a href="/">Back to Aegis Guard</a>
+      <h1>What We Can and Cannot See</h1>
+      <p class="meta">Effective date: December 23, 2026</p>
+      <p class="notice">Most chat apps say "end-to-end" and stop there. This page shows the real data flow, including the parts we do not protect.</p>
+
+      <figure>
+        <svg viewBox="0 0 820 300" role="img" aria-label="Data flow: device, server, AI provider, storage">
+          <defs>
+            <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+              <path d="M0,0 L0,6 L9,3 z" fill="#059669" />
+            </marker>
+          </defs>
+
+          <rect x="10" y="90" width="200" height="120" rx="16" fill="#ecfdf5" stroke="#059669" stroke-width="2" />
+          <text x="110" y="120" text-anchor="middle" font-size="15" font-weight="700" fill="#064e3b">Your device</text>
+          <text x="110" y="145" text-anchor="middle" font-size="12" fill="#065f46">plain text</text>
+          <text x="110" y="163" text-anchor="middle" font-size="12" fill="#065f46">AES-GCM key made here</text>
+          <text x="110" y="181" text-anchor="middle" font-size="12" fill="#065f46">private key stays here</text>
+
+          <rect x="310" y="10" width="200" height="90" rx="16" fill="#f4f4f5" stroke="#3f3f46" stroke-width="2" />
+          <text x="410" y="40" text-anchor="middle" font-size="15" font-weight="700" fill="#18181b">AI provider</text>
+          <text x="410" y="62" text-anchor="middle" font-size="12" fill="#3f3f46">reads readable text</text>
+          <text x="410" y="80" text-anchor="middle" font-size="12" fill="#3f3f46">returns a verdict</text>
+
+          <rect x="310" y="120" width="200" height="90" rx="16" fill="#fffbeb" stroke="#b45309" stroke-width="2" />
+          <text x="410" y="150" text-anchor="middle" font-size="15" font-weight="700" fill="#78350f">Aegis server</text>
+          <text x="410" y="172" text-anchor="middle" font-size="12" fill="#78350f">no database writes</text>
+          <text x="410" y="190" text-anchor="middle" font-size="12" fill="#78350f">of message text</text>
+
+          <rect x="610" y="90" width="200" height="120" rx="16" fill="#f4f4f5" stroke="#3f3f46" stroke-width="2" />
+          <text x="710" y="120" text-anchor="middle" font-size="15" font-weight="700" fill="#18181b">Storage</text>
+          <text x="710" y="145" text-anchor="middle" font-size="12" fill="#3f3f46">ciphertext + IV</text>
+          <text x="710" y="163" text-anchor="middle" font-size="12" fill="#3f3f46">locked key per person</text>
+          <text x="710" y="181" text-anchor="middle" font-size="12" fill="#3f3f46">score and summary</text>
+
+          <line x1="212" y1="130" x2="304" y2="55" stroke="#059669" stroke-width="2" marker-end="url(#arrow)" />
+          <text x="238" y="80" font-size="11" fill="#065f46">readable text</text>
+          <text x="246" y="94" font-size="11" fill="#065f46">(only in a checked chat)</text>
+
+          <line x1="410" y1="102" x2="410" y2="114" stroke="#059669" stroke-width="2" marker-end="url(#arrow)" />
+
+          <line x1="212" y1="150" x2="604" y2="150" stroke="#3f3f46" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arrow)" />
+          <text x="300" y="230" font-size="11" fill="#3f3f46">encrypted message goes to storage and to each recipient's device</text>
+        </svg>
+        <figcaption>Message text moves to the AI provider only when the AI check is on for that chat.</figcaption>
+      </figure>
+
+      <h2>What stays on your device</h2>
+      <ul>
+        <li>Your RSA private key. It is made in your browser and kept there. We never receive it.</li>
+        <li>The plain text of each message. It is locked with AES-GCM before it leaves the device.</li>
+        <li>The plain text of each file and voice note, before it is locked and uploaded.</li>
+      </ul>
+
+      <h2>What the server sees</h2>
+      <ul>
+        <li>The readable text of a message, but only for a chat that has the AI safety check on.</li>
+        <li>The image data or the extracted text of a file, in that same case.</li>
+        <li>Call transcripts, when call analysis runs.</li>
+        <li>Nothing else in readable form. The server does not save this text to a database.</li>
+      </ul>
+
+      <h2>What we store</h2>
+      <table>
+        <tr><th>Data</th><th>Form</th><th>Readable by us?</th></tr>
+        <tr><td>Message text</td><td>Ciphertext, IV, locked key per recipient</td><td>No, except during an AI check</td></tr>
+        <tr><td>Files and voice notes</td><td>Ciphertext</td><td>No, except during an AI check</td></tr>
+        <tr><td>AI verdict</td><td>Score and summary, plain</td><td>Yes</td></tr>
+        <tr><td>AI review cache</td><td>Server memory, up to 10 minutes</td><td>Yes, then deleted</td></tr>
+      </table>
+
+      <h2>Turn the AI check off</h2>
+      <p>Each chat has a <strong>Checked</strong> or <strong>Private</strong> label. Turn the check off and that chat is end-to-end only. The server never sees the text of a message in a Private chat.</p>
+
+      <h2>What we do not protect</h2>
+      <div class="warn">
+        <ul>
+          <li>Status media is not encrypted.</li>
+          <li>AI assistant chats are stored as readable text, because the assistant must read them.</li>
+          <li>The AI verdict is stored in plain text next to the message.</li>
+          <li>No third-party security audit exists yet.</li>
+        </ul>
+      </div>
+
+      <h2>Contact</h2>
+      <p>Report a security problem through the Contact &amp; Feedback option in the app.</p>
+
+      <p><a href="/privacy_policy.html">Privacy Policy</a> | <a href="/terms_of_service.html">Terms of Service</a></p>
+    </article>
+  </main>
+</body>
+</html>

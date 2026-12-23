@@ -116,6 +116,7 @@ import EmojiPicker, { Theme, EmojiStyle } from 'emoji-picker-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ContactStatusService, ContactStatus } from './services/contactStatusService';
 import { EncryptionService } from './services/encryptionService';
+import { PinLockService } from './services/pinLockService';
 import SecurityScoreCircle from './components/SecurityScoreCircle';
 import LoginScreen from './components/auth/LoginScreen';
 import { SecurityService, SecurityAnalysis, GroupVerification } from './services/securityService';
@@ -411,6 +412,8 @@ interface Chat {
   groupName?: string;
   unreadCount?: Record<string, number>;
   isVerified?: boolean;
+  /** Per-chat AI safety check. false means a private chat with no AI review. */
+  aiReview?: boolean;
   verificationReport?: GroupVerification;
   lastMessage?: {
     content: string;
@@ -1814,6 +1817,124 @@ export default function App() {
   const [showCompleteProfile, setShowCompleteProfile] = useState(false);
   const [twoStepPin, setTwoStepPin] = useState('');
   const [showTwoStepSetup, setShowTwoStepSetup] = useState(false);
+
+  // --- Optional PIN lock for the device encryption key -------------------
+  const [pinLockEnabled, setPinLockEnabled] = useState(false);
+  const [keyUnlockPrompt, setKeyUnlockPrompt] = useState<{ uid: string; resolve: (keys: any) => void } | null>(null);
+  const [keyUnlockValue, setKeyUnlockValue] = useState('');
+  const [keyUnlockError, setKeyUnlockError] = useState<string | null>(null);
+  const [keyUnlockBusy, setKeyUnlockBusy] = useState(false);
+  const [pinModalMode, setPinModalMode] = useState<'set' | 'off' | null>(null);
+  const [pinModalValue, setPinModalValue] = useState('');
+  const [pinModalError, setPinModalError] = useState<string | null>(null);
+  const [pinModalBusy, setPinModalBusy] = useState(false);
+
+  useEffect(() => {
+    PinLockService.setPromptHandler((uid) => new Promise((resolve) => {
+      setKeyUnlockValue('');
+      setKeyUnlockError(null);
+      setKeyUnlockPrompt({ uid, resolve });
+    }));
+    return () => PinLockService.setPromptHandler(null);
+  }, []);
+
+  useEffect(() => {
+    setPinLockEnabled(user ? PinLockService.hasPin(user.uid) : false);
+  }, [user?.uid]);
+
+  const submitKeyUnlock = async () => {
+    if (!keyUnlockPrompt) return;
+    if (keyUnlockValue.length < 4) {
+      setKeyUnlockError('Enter your PIN.');
+      return;
+    }
+    setKeyUnlockBusy(true);
+    const keys = await PinLockService.unlock(keyUnlockPrompt.uid, keyUnlockValue);
+    setKeyUnlockBusy(false);
+    if (!keys) {
+      setKeyUnlockError('Wrong PIN. Try again.');
+      return;
+    }
+    keyUnlockPrompt.resolve(keys);
+    setKeyUnlockPrompt(null);
+    setKeyUnlockValue('');
+    setKeyUnlockError(null);
+  };
+
+  const resetLockedKey = async () => {
+    if (!keyUnlockPrompt) return;
+    const uid = keyUnlockPrompt.uid;
+    setKeyUnlockBusy(true);
+    try {
+      PinLockService.clearPin(uid);
+      const fresh = await EncryptionService.getOrCreateKeyPair(uid);
+      await updateDoc(doc(db, 'users_public', uid), { publicKey: fresh.publicKey });
+      keyUnlockPrompt.resolve(fresh);
+      setKeyUnlockPrompt(null);
+      setPinLockEnabled(false);
+      showToast('New key created. Messages sent before this reset cannot be opened.');
+    } catch (error) {
+      console.error('Key reset after a failed PIN failed:', error);
+      setKeyUnlockError('Could not reset the key. Check your connection.');
+    } finally {
+      setKeyUnlockBusy(false);
+    }
+  };
+
+  const enableKeyPin = async () => {
+    if (!user) return;
+    if (!/^\d{4,8}$/.test(pinModalValue)) {
+      setPinModalError('Use 4 to 8 digits.');
+      return;
+    }
+    setPinModalBusy(true);
+    try {
+      await PinLockService.setPin(user.uid, pinModalValue);
+      setPinLockEnabled(true);
+      setPinModalMode(null);
+      setPinModalValue('');
+      showToast('Key PIN lock is on');
+    } catch (error: any) {
+      setPinModalError(error?.message || 'Could not turn on the PIN lock.');
+    } finally {
+      setPinModalBusy(false);
+    }
+  };
+
+  const disableKeyPin = async () => {
+    if (!user) return;
+    setPinModalBusy(true);
+    try {
+      const ok = await PinLockService.disablePin(user.uid, pinModalValue);
+      if (!ok) {
+        setPinModalError('Wrong PIN. Try again.');
+        return;
+      }
+      setPinLockEnabled(false);
+      setPinModalMode(null);
+      setPinModalValue('');
+      showToast('Key PIN lock is off');
+    } catch (error) {
+      setPinModalError('Could not turn off the PIN lock.');
+    } finally {
+      setPinModalBusy(false);
+    }
+  };
+
+  /** Turn the AI safety check on or off for one chat. */
+  const toggleChatAiReview = async (chat: Chat) => {
+    if (!chat || chat.type === 'ai') return;
+    const next = chat.aiReview === false;
+    setChats(prev => prev.map(c => c.id === chat.id ? { ...c, aiReview: next } : c));
+    try {
+      await updateDoc(doc(db, 'conversations', chat.id), { aiReview: next });
+      showToast(next ? 'AI safety check is on for this chat' : 'AI check is off. This chat is end-to-end encrypted.');
+    } catch (error) {
+      console.error('Could not change the AI check setting:', error);
+      setChats(prev => prev.map(c => c.id === chat.id ? { ...c, aiReview: !next } : c));
+      showToast('Could not change the AI check setting');
+    }
+  };
   const [securityNotifications, setSecurityNotifications] = useState(true);
   const [activeSection, setActiveSection] = useState<'chats' | 'contacts' | 'meetings' | 'settings' | 'status' | 'news' | 'security'>('chats');
   const [showSecurityDashboard, setShowSecurityDashboard] = useState(false);
@@ -3624,7 +3745,7 @@ export default function App() {
         }
 
         for (const msg of decryptedList) {
-          if (!msg.securityStatus?.isAnalyzed || msg.securityStatus.provisional) {
+          if (chats.find((c) => c.id === selectedChatId)?.aiReview !== false && (!msg.securityStatus?.isAnalyzed || msg.securityStatus.provisional)) {
             analyzeDecryptedMessage(msg, {
               chatId: selectedChatId,
               userId: user.uid,
@@ -3759,6 +3880,7 @@ export default function App() {
       } as Chat;
     }
     if (!chat || chat.type === 'ai' || msg.senderId === 'aegis-guard@aegis.ai') return;
+    if (chat.aiReview === false) return;
     const analysis = await analyzeDecryptedMessage(msg, { chatId: selectedChatId, userId: user.uid });
     if (analysis) {
       setMessages((prev) => prev.map((m) => m.id === msg.id ? { ...m, securityStatus: analysis } : m));
@@ -4273,7 +4395,9 @@ export default function App() {
       };
 
       // Provisional badge so the sender sees a verdict at once, not after the scan.
-      const senderInstantVerdict = quickSecurityScan(newMessage || '', Boolean(imageToUse || fileToUse));
+      const senderInstantVerdict = chat?.aiReview === false
+        ? null
+        : quickSecurityScan(newMessage || '', Boolean(imageToUse || fileToUse));
       if (senderInstantVerdict) {
         msgData.securityStatus = senderInstantVerdict;
       }
@@ -4482,7 +4606,7 @@ export default function App() {
         let isAborted = false;
         try {
           const updates: any = {};
-          const analysisPromise = chat?.type !== 'ai'
+          const analysisPromise = chat?.type !== 'ai' && chat?.aiReview !== false
             ? runInstantAnalysis()
             : Promise.resolve();
           
@@ -6212,6 +6336,25 @@ export default function App() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {selectedChat && selectedChat.type !== 'ai' && selectedChat.type !== 'saved' && (
+                    <button
+                      onClick={() => void toggleChatAiReview(selectedChat)}
+                      className={cn(
+                        "px-2.5 h-7 rounded-lg text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-colors shrink-0",
+                        selectedChat.aiReview === false
+                          ? "bg-zinc-100 text-zinc-500 hover:bg-zinc-200"
+                          : "bg-emerald-50 text-emerald-600 hover:bg-emerald-100"
+                      )}
+                      title={selectedChat.aiReview === false
+                        ? 'AI safety check is off for this chat. Message text stays on the devices. Click to turn it on.'
+                        : 'AI safety check is on for this chat. Click to turn it off and make this chat end-to-end only.'}
+                    >
+                      {selectedChat.aiReview === false
+                        ? <Lock className="w-3.5 h-3.5" />
+                        : <ShieldCheck className="w-3.5 h-3.5" />}
+                      {selectedChat.aiReview === false ? 'Private' : 'Checked'}
+                    </button>
+                  )}
                   <div className="hidden items-center gap-1 md:flex">
                   {selectedChat?.type !== 'ai' && (
                     <>
@@ -8109,6 +8252,30 @@ export default function App() {
                             theme === 'glow' ? "bg-emerald-900/20 border-emerald-500/20" : "bg-zinc-50 border-zinc-100"
                           )}>
                             <div className="flex items-center gap-3">
+                              <ShieldCheck className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
+                              <div>
+                                <p className="text-sm font-bold text-zinc-900">Key PIN Lock</p>
+                                <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>
+                                  {pinLockEnabled ? 'On. Your key is locked on this device.' : 'Lock your key on this device with a PIN'}
+                                </p>
+                              </div>
+                            </div>
+                            <button
+                              onClick={() => {
+                                setPinModalValue('');
+                                setPinModalError(null);
+                                setPinModalMode(pinLockEnabled ? 'off' : 'set');
+                              }}
+                              className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}
+                            >
+                              {pinLockEnabled ? 'Turn off' : 'Enable'}
+                            </button>
+                          </div>
+                          <div className={cn(
+                            "p-4 rounded-2xl border flex items-center justify-between transition-all",
+                            theme === 'glow' ? "bg-emerald-900/20 border-emerald-500/20" : "bg-zinc-50 border-zinc-100"
+                          )}>
+                            <div className="flex items-center gap-3">
                               <Lock className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                               <div>
                                 <p className="text-sm font-bold text-zinc-900">Two-Step Verification</p>
@@ -8415,6 +8582,13 @@ export default function App() {
                           )}>
                             <FileText className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                             <span className="text-sm font-bold text-zinc-900">Terms of Service</span>
+                          </button>
+                          <button onClick={() => window.open('/what_we_see.html', '_blank')} className={cn(
+                            "w-full p-4 rounded-2xl border flex items-center gap-3 transition-all",
+                            theme === 'glow' ? "bg-emerald-900/20 border-emerald-500/20 hover:bg-emerald-900/30" : "bg-zinc-50 border-zinc-100 hover:bg-zinc-100"
+                          )}>
+                            <Lock className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
+                            <span className="text-sm font-bold text-zinc-900">What We Can and Cannot See</span>
                           </button>
                           <button onClick={() => window.open('/privacy_policy.html', '_blank')} className={cn(
                             "w-full p-4 rounded-2xl border flex items-center gap-3 transition-all",
@@ -9439,6 +9613,109 @@ export default function App() {
                 >
                   {isUpdatingProfile ? 'Saving...' : 'Get Started'}
                 </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Key PIN Lock: unlock screen */}
+      <AnimatePresence>
+        {keyUnlockPrompt && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-6 bg-zinc-950/80 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-[2.5rem] p-8"
+            >
+              <div className="flex flex-col items-center text-center gap-5">
+                <div className="w-16 h-16 bg-emerald-500/10 rounded-2xl flex items-center justify-center">
+                  <Lock className="w-8 h-8 text-emerald-500" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="text-2xl font-bold text-white">Unlock your key</h2>
+                  <p className="text-zinc-500 text-sm">Your message key is locked with your PIN on this device. Enter the PIN to open your chats.</p>
+                </div>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={keyUnlockValue}
+                  onChange={(e) => setKeyUnlockValue(e.target.value.replace(/\D/g, ''))}
+                  onKeyDown={(e) => { if (e.key === 'Enter') void submitKeyUnlock(); }}
+                  autoFocus
+                  className="w-full px-6 py-4 bg-zinc-800 border-none rounded-2xl text-white text-center text-3xl tracking-[0.6em] focus:ring-2 focus:ring-emerald-500/20 transition-all"
+                  placeholder="PIN"
+                />
+                {keyUnlockError && <p className="text-xs text-red-400 font-bold">{keyUnlockError}</p>}
+                <button
+                  onClick={() => void submitKeyUnlock()}
+                  disabled={keyUnlockBusy || keyUnlockValue.length < 4}
+                  className="w-full py-4 bg-emerald-500 text-white rounded-2xl font-bold hover:bg-emerald-600 transition-all disabled:opacity-50"
+                >
+                  {keyUnlockBusy ? 'Opening...' : 'Unlock'}
+                </button>
+                <button
+                  onClick={() => void resetLockedKey()}
+                  className="text-[11px] font-bold text-zinc-500 hover:text-red-400 transition-colors"
+                >
+                  Forgot the PIN? Reset the key (old messages stay locked)
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Key PIN Lock: set or turn off */}
+      <AnimatePresence>
+        {pinModalMode && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-6 bg-zinc-950/80 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.9 }}
+              animate={{ opacity: 1, scale: 1 }}
+              className="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-[2.5rem] p-8"
+            >
+              <div className="flex flex-col items-center text-center gap-5">
+                <div className="w-16 h-16 bg-emerald-500/10 rounded-2xl flex items-center justify-center">
+                  <ShieldCheck className="w-8 h-8 text-emerald-500" />
+                </div>
+                <div className="space-y-2">
+                  <h2 className="text-2xl font-bold text-white">
+                    {pinModalMode === 'set' ? 'Key PIN Lock' : 'Turn off Key PIN Lock'}
+                  </h2>
+                  <p className="text-zinc-500 text-sm">
+                    {pinModalMode === 'set'
+                      ? 'Your private key is encrypted on this device with this PIN. You will enter it when you open the app again.'
+                      : 'Enter your PIN to save the key without the lock on this device.'}
+                  </p>
+                </div>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={8}
+                  value={pinModalValue}
+                  onChange={(e) => setPinModalValue(e.target.value.replace(/\D/g, ''))}
+                  autoFocus
+                  className="w-full px-6 py-4 bg-zinc-800 border-none rounded-2xl text-white text-center text-3xl tracking-[0.6em] focus:ring-2 focus:ring-emerald-500/20 transition-all"
+                  placeholder="PIN"
+                />
+                {pinModalError && <p className="text-xs text-red-400 font-bold">{pinModalError}</p>}
+                <div className="flex gap-3 w-full">
+                  <button
+                    onClick={() => { setPinModalMode(null); setPinModalValue(''); setPinModalError(null); }}
+                    className="flex-1 py-4 bg-zinc-800 text-white rounded-2xl font-bold hover:bg-zinc-700 transition-all"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={() => void (pinModalMode === 'set' ? enableKeyPin() : disableKeyPin())}
+                    disabled={pinModalBusy || pinModalValue.length < 4}
+                    className="flex-1 py-4 bg-emerald-500 text-white rounded-2xl font-bold hover:bg-emerald-600 transition-all disabled:opacity-50"
+                  >
+                    {pinModalBusy ? 'Saving...' : pinModalMode === 'set' ? 'Enable' : 'Turn off'}
+                  </button>
+                </div>
               </div>
             </motion.div>
           </div>
