@@ -839,6 +839,13 @@ export default function App() {
   const [showSplash, setShowSplash] = useState(true);
 
   useEffect(() => {
+    // index.html shows a plain splash before this bundle loads. Fade it out now.
+    const bootSplash = document.getElementById('boot-splash');
+    if (bootSplash) {
+      bootSplash.classList.add('hide');
+      setTimeout(() => bootSplash.remove(), 500);
+    }
+
     const timer = setTimeout(() => {
       setShowSplash(false);
     }, 2500);
@@ -1617,7 +1624,8 @@ export default function App() {
       contactIds,
       (statuses) => {
         setContactStatuses(statuses);
-      }
+      },
+      user.uid
     );
 
     statusUnsubscribeRef.current = unsubscribe;
@@ -1632,7 +1640,16 @@ export default function App() {
   useEffect(() => {
     if (!user) return;
 
+    // The Last Seen setting decides what other people may see.
+    const audience = profile?.privacySettings?.lastSeen || 'everyone';
+
     const updateOnlineStatus = async () => {
+      // Publish the setting so other devices can respect it.
+      await updateDoc(doc(db, 'users_public', user.uid), { presenceAudience: audience }).catch(console.error);
+      if (audience === 'nobody') {
+        await ContactStatusService.updateUserOnlineStatus(user.uid, false);
+        return;
+      }
       await ContactStatusService.updateUserOnlineStatus(user.uid, true, customStatusMessage);
     };
 
@@ -1648,7 +1665,7 @@ export default function App() {
       window.removeEventListener('beforeunload', handleBeforeUnload);
       handleBeforeUnload(); // Mark offline on unmount
     };
-  }, [user]);
+  }, [user, profile?.privacySettings?.lastSeen]);
 
   const handleSaveContact = async (contact: Partial<UserProfile>): Promise<string | null> => {
     const userIdentifier = user?.uid;
@@ -4982,6 +4999,7 @@ export default function App() {
     if (contactStatus?.online) {
       return { text: contactStatus.currentStatus || 'Online', online: true };
     }
+    if (contactStatus?.hidden) return { text: 'Last seen hidden', online: false };
     const lastSeen = contactStatus?.lastSeen ? ContactStatusService.formatLastSeen(contactStatus.lastSeen) : 'Offline';
     return { text: lastSeen, online: false };
   };
@@ -8415,7 +8433,26 @@ export default function App() {
                                 <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>Manage your visibility</p>
                               </div>
                             </div>
-                            <button className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}>Everyone</button>
+                            <button
+                              onClick={() => {
+                                const order = ['everyone', 'contacts', 'nobody'] as const;
+                                const current = profile?.privacySettings?.lastSeen || 'everyone';
+                                const next = order[(order.indexOf(current) + 1) % order.length];
+                                void updateUserSetting('privacySettings', 'lastSeen', next);
+                                if (user) {
+                                  updateDoc(doc(db, 'users_public', user.uid), { presenceAudience: next })
+                                    .catch((error) => console.error('Could not save the Last Seen setting:', error));
+                                }
+                              }}
+                              className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}
+                              title="Click to change who can see your online state and last seen time"
+                            >
+                              {profile?.privacySettings?.lastSeen === 'contacts'
+                                ? 'My contacts'
+                                : profile?.privacySettings?.lastSeen === 'nobody'
+                                  ? 'Nobody'
+                                  : 'Everyone'}
+                            </button>
                           </div>
                           <div className={cn(
                             "p-4 rounded-2xl border flex items-center justify-between transition-all",
