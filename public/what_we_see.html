@@ -9,6 +9,8 @@
     .container { max-width: 860px; margin: 0 auto; padding: 40px 20px; }
     article { background: #fff; border: 1px solid #e4e4e7; border-radius: 18px; padding: 36px; box-shadow: 0 16px 40px rgba(24,24,27,.06); }
     a { color: #059669; font-weight: 700; text-decoration: none; }
+    .back { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px 8px 12px; background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 999px; color: #065f46; font-size: .9rem; }
+    .back:hover { background: #d1fae5; }
     h1 { margin: 12px 0 8px; font-size: 2.2rem; color: #064e3b; }
     h2 { margin-top: 28px; font-size: 1.15rem; color: #065f46; }
     p, li { color: #3f3f46; }
@@ -26,7 +28,10 @@
 <body>
   <main class="container">
     <article>
-      <a href="/">Back to Aegis Guard</a>
+      <a href="/" class="back" aria-label="Back to Aegis Guard home page">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7" /></svg>
+        <span>Back</span>
+      </a>
       <h1>What We Can and Cannot See</h1>
       <p class="meta">Effective date: December 23, 2026</p>
       <p class="notice">Most chat apps say "end-to-end" and stop there. This page shows the real data flow, including the parts we do not protect.</p>
