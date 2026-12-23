@@ -10,17 +10,23 @@
     <link rel="preload" as="image" href="/app-logo.png" />
     <meta name="theme-color" content="#020617" />
     <style>
-      #boot-splash { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: radial-gradient(ellipse at center, #064e3b 0%, #020617 55%, #020617 100%); transition: opacity .45s ease, visibility .45s ease; }
+      #boot-splash { position: fixed; inset: 0; z-index: 99999; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; overflow: hidden; background: radial-gradient(ellipse at 50% 10%, #082f49 0%, #020617 62%, #020617 100%); transition: opacity .4s ease, visibility .4s ease; }
       #boot-splash.hide { opacity: 0; visibility: hidden; }
-      #boot-splash img { width: 112px; height: 112px; object-fit: contain; border-radius: 28px; border: 1px solid rgba(16,185,129,.35); box-shadow: 0 0 60px rgba(16,185,129,.35); animation: boot-float 2.4s ease-in-out infinite; }
-      #boot-splash h1 { margin: 0; font: 800 22px/1.2 Inter, system-ui, sans-serif; letter-spacing: .28em; text-transform: uppercase; color: #fff; }
+      #boot-splash .flash { position: absolute; inset: 0; background: #e0fbff; opacity: 0; pointer-events: none; animation: boot-flash 1.05s ease-out both; }
+      #boot-splash .bolt { position: absolute; left: 50%; top: 0; width: 120px; height: 48vh; margin-left: -60px; z-index: 1; filter: drop-shadow(0 0 24px rgba(103,232,249,.9)); animation: boot-strike .75s ease-in both; }
+      #boot-splash .bolt svg { display: block; width: 100%; height: 100%; }
+      #boot-splash .crest { position: relative; z-index: 2; animation: boot-logo .75s ease-out .4s both; }
+      #boot-splash .crest::after { content: ''; position: absolute; inset: -6px; border-radius: 34px; border: 1px solid rgba(103,232,249,.7); animation: boot-ring .9s ease-out .45s both; }
+      #boot-splash img { display: block; width: 112px; height: 112px; object-fit: contain; border-radius: 28px; border: 1px solid rgba(16,185,129,.45); box-shadow: 0 0 70px rgba(16,185,129,.45), 0 0 24px rgba(103,232,249,.35); }
+      #boot-splash h1 { position: relative; z-index: 2; margin: 0; font: 800 22px/1.2 Inter, system-ui, sans-serif; letter-spacing: .28em; text-transform: uppercase; color: #fff; animation: boot-text .5s ease-out .6s both; }
       #boot-splash h1 span { color: #10b981; }
-      #boot-splash p { margin: 0; color: rgba(16,185,129,.7); font: 600 10px/1.4 ui-monospace, monospace; letter-spacing: .3em; text-transform: uppercase; }
-      #boot-splash .bar { width: 120px; height: 2px; border-radius: 2px; background: rgba(16,185,129,.25); overflow: hidden; }
-      #boot-splash .bar::after { content: ''; display: block; width: 40%; height: 100%; background: #10b981; animation: boot-load 1.1s ease-in-out infinite; }
-      @keyframes boot-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-8px); } }
-      @keyframes boot-load { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
-      @media (prefers-reduced-motion: reduce) { #boot-splash img, #boot-splash .bar::after { animation: none; } }
+      #boot-splash p { position: relative; z-index: 2; margin: 0; color: rgba(103,232,249,.75); font: 600 10px/1.4 ui-monospace, monospace; letter-spacing: .3em; text-transform: uppercase; animation: boot-text .5s ease-out .75s both; }
+      @keyframes boot-strike { 0% { transform: translateY(-58vh); opacity: 0; } 10% { opacity: 1; } 55% { transform: translateY(0); opacity: 1; } 72% { transform: translateY(0); opacity: 0; } 100% { opacity: 0; } }
+      @keyframes boot-flash { 0% { opacity: 0; } 6% { opacity: .95; } 13% { opacity: 0; } 24% { opacity: .5; } 33% { opacity: 0; } 54% { opacity: .85; } 68% { opacity: 0; } 100% { opacity: 0; } }
+      @keyframes boot-logo { 0% { opacity: 0; transform: scale(1.5); } 65% { opacity: 1; transform: scale(.97); } 100% { opacity: 1; transform: scale(1); } }
+      @keyframes boot-ring { 0% { opacity: .9; transform: scale(.7); } 100% { opacity: 0; transform: scale(2.3); } }
+      @keyframes boot-text { 0% { opacity: 0; transform: translateY(8px); } 100% { opacity: 1; transform: translateY(0); } }
+      @media (prefers-reduced-motion: reduce) { #boot-splash .flash, #boot-splash .bolt { display: none; } #boot-splash .crest, #boot-splash .crest::after, #boot-splash h1, #boot-splash p { animation: none; opacity: 1; transform: none; } }
     </style>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -45,9 +51,21 @@
   </head>
   <body>
     <div id="boot-splash" aria-hidden="true">
-      <img src="/app-logo.png" alt="" />
+      <div class="flash"></div>
+      <div class="bolt">
+        <svg viewBox="0 0 100 240" fill="none">
+          <defs>
+            <linearGradient id="bootBoltGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#ecfeff" />
+              <stop offset="45%" stop-color="#67e8f9" />
+              <stop offset="100%" stop-color="#10b981" />
+            </linearGradient>
+          </defs>
+          <path d="M56 0 L18 132 L44 132 L30 240 L78 96 L50 96 L70 0 Z" fill="url(#bootBoltGrad)" />
+        </svg>
+      </div>
+      <div class="crest"><img src="/app-logo.png" alt="" /></div>
       <h1>Aegis <span>Guard</span></h1>
-      <div class="bar"></div>
       <p>Tactical Secure Comms</p>
     </div>
     <div id="root"></div>

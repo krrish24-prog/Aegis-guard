@@ -549,32 +549,67 @@ const assessVishingTranscript = (transcript: string): SecurityAnalysis => {
 
 // --- Components ---
 
+const SplashBolt = ({ className }: { className?: string }) => (
+  <motion.svg
+    viewBox="0 0 100 240"
+    className={className}
+    initial={{ y: "-58vh", opacity: 0 }}
+    animate={{ y: ["-58vh", "0vh", "0vh", "-24vh"], opacity: [0, 1, 1, 0] }}
+    transition={{ duration: 0.95, times: [0, 0.45, 0.72, 1], ease: "easeIn" }}
+    style={{ filter: "drop-shadow(0 0 22px rgba(103,232,249,0.9))" }}
+  >
+    <defs>
+      <linearGradient id="splashBoltGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor="#ecfeff" />
+        <stop offset="45%" stopColor="#67e8f9" />
+        <stop offset="100%" stopColor="#10b981" />
+      </linearGradient>
+    </defs>
+    <path d="M56 0 L18 132 L44 132 L30 240 L78 96 L50 96 L70 0 Z" fill="url(#splashBoltGrad)" />
+  </motion.svg>
+);
+
 const SplashScreen = () => (
   <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-zinc-950 overflow-hidden">
-    <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-900/20 via-zinc-950 to-zinc-950" />
+    <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_50%_8%,_#082f49_0%,_#020617_62%,_#020617_100%)]" />
+
+    {/* Lightning flash across the screen */}
     <motion.div
-      initial={{ scale: 0.8, opacity: 0, y: 20 }}
-      animate={{ scale: 1, opacity: 1, y: 0 }}
-      transition={{ 
-        duration: 1, 
-        ease: [0.25, 1, 0.5, 1]
-      }}
-      className="relative flex flex-col items-center z-10"
-    >
+      className="absolute inset-0 bg-cyan-100 pointer-events-none"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: [0, 0.95, 0, 0.45, 0, 0.85, 0] }}
+      transition={{ duration: 1.15, times: [0, 0.07, 0.13, 0.24, 0.32, 0.5, 0.64] }}
+    />
+
+    {/* The bolt strikes down to the icon */}
+    <div className="absolute inset-x-0 top-0 flex justify-center z-10 pointer-events-none">
+      <SplashBolt className="w-28 md:w-36 h-[52vh]" />
+      <SplashBolt className="absolute left-1/2 -ml-40 md:-ml-52 w-16 h-[38vh] opacity-60" />
+      <SplashBolt className="absolute left-1/2 ml-24 md:ml-36 w-12 h-[32vh] opacity-40" />
+    </div>
+
+    <div className="relative flex flex-col items-center z-20">
       <motion.div
-        animate={{ y: [0, -10, 0] }}
-        transition={{ repeat: Infinity, duration: 4, ease: "easeInOut" }}
+        initial={{ scale: 1.55, opacity: 0 }}
+        animate={{ scale: [1.55, 1, 1.04, 1], opacity: [0, 1, 1, 1] }}
+        transition={{ duration: 0.9, delay: 0.42, times: [0, 0.5, 0.72, 1], ease: "easeOut" }}
         className="relative"
       >
-        <div className="absolute inset-0 bg-emerald-500 blur-[80px] opacity-40 rounded-full" />
-        <div className="w-32 h-32 rounded-[2rem] overflow-hidden relative z-10 border border-emerald-400/30 shadow-2xl shadow-emerald-500/30">
+        <div className="absolute inset-0 bg-emerald-500 blur-[80px] opacity-50 rounded-full" />
+        <motion.div
+          className="absolute inset-0 rounded-[2rem] border border-cyan-300/70"
+          initial={{ scale: 0.6, opacity: 0 }}
+          animate={{ scale: 2.4, opacity: [0.9, 0] }}
+          transition={{ duration: 0.9, delay: 0.45, ease: "easeOut" }}
+        />
+        <div className="w-32 h-32 rounded-[2rem] overflow-hidden relative z-10 border border-emerald-400/40 shadow-2xl shadow-cyan-400/30">
           <img src="/app-logo.png" alt="Aegis Guard" className="w-full h-full object-contain" />
         </div>
       </motion.div>
-      <motion.div 
-        initial={{ opacity: 0, y: 20 }}
+      <motion.div
+        initial={{ opacity: 0, y: 16 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.5, duration: 0.8 }}
+        transition={{ delay: 0.85, duration: 0.5 }}
         className="mt-8 text-center"
       >
         <h1 className="text-4xl md:text-5xl font-black tracking-[0.25em] text-white uppercase drop-shadow-2xl">
@@ -583,14 +618,14 @@ const SplashScreen = () => (
         <motion.div
             initial={{ width: 0 }}
             animate={{ width: "100%" }}
-            transition={{ delay: 1, duration: 1.5, ease: "easeInOut" }}
+            transition={{ delay: 1, duration: 1.2, ease: "easeInOut" }}
             className="h-[1px] bg-gradient-to-r from-transparent via-emerald-500 to-transparent mt-6 mb-4"
         />
         <p className="text-emerald-500/60 font-mono text-xs md:text-sm tracking-[0.3em] uppercase">
           Tactical Secure Comms
         </p>
       </motion.div>
-    </motion.div>
+    </div>
   </div>
 );
 
