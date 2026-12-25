@@ -271,6 +271,52 @@ export async function shrinkForAnalysis(dataUrl: string, maxDim = 1024): Promise
   });
 }
 
+/**
+ * The vision model reads JPEG and PNG only. An animated GIF (or a WebP) is drawn on
+ * one canvas frame and sent as a still JPEG, so the scan can read the picture.
+ * The message itself still shows the animated GIF.
+ */
+async function flattenImageForAnalysis(dataUrl: string): Promise<string | null> {
+  if (typeof document === 'undefined') return null;
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      // The first frame of an animation is often empty, so read a later frame.
+      window.setTimeout(() => draw(), 200);
+
+      const draw = () => {
+      try {
+        const width = img.naturalWidth || img.width;
+        const height = img.naturalHeight || img.height;
+        if (!width || !height) {
+          resolve(null);
+          return;
+        }
+        const scale = Math.min(1, 1024 / Math.max(width, height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const context = canvas.getContext('2d');
+        if (!context) {
+          resolve(null);
+          return;
+        }
+        // A GIF can draw nothing when it is still loading its first frame.
+        context.fillStyle = '#000000';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
+      } catch {
+        resolve(null);
+      }
+      };
+    };
+    img.onerror = () => resolve(null);
+    img.src = dataUrl;
+  });
+}
+
 const IGNORED_DOCUMENT_URL = /schemas\.openxmlformats\.org|schemas\.microsoft\.com|w3\.org|purl\.org|openoffice\.org\/namespaces|adobe\.com\/xap|ns\.adobe\.com/i;
 
 function summarizePdfStructure(bytes: Uint8Array): string {
@@ -482,6 +528,10 @@ export async function buildFileDataInfo(
   }
 
   if (mimeType.startsWith('image/')) {
+    if (/^image\/(gif|webp)$/i.test(mimeType)) {
+      const still = await flattenImageForAnalysis(data);
+      if (still) return { data: still, mimeType: 'image/jpeg' };
+    }
     data = await shrinkForAnalysis(data);
     return { data, mimeType };
   }
