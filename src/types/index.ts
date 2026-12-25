@@ -184,6 +184,8 @@ export interface CallSession {
   duration?: number;
   securityAnalysis?: SecurityAnalysis;
   transcriptEntries?: unknown[];
+  /** Set when the live speech check flags voice-phishing warning signs. */
+  vishingFlagged?: boolean;
 }
 
 // ─── Admin ──────────────────────────────────────────────────────────

@@ -6,6 +6,11 @@ import { createCallSession as createRealtimeCallSession } from './callSessionSer
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  // A relay is required when both users sit behind strict NAT or a mobile
+  // network. Without it one direction of audio can stay silent.
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
 ];
 
 export interface CallMediaSettings {
@@ -52,15 +57,20 @@ export class WebRTCService {
       }
     };
 
+    this.peerConnection.oniceconnectionstatechange = () => {
+      const state = this.peerConnection?.iceConnectionState;
+      console.info('Call ICE state:', state);
+      if (state === 'failed' && this.peerConnection) {
+        // A fresh ICE round often restores the missing direction of audio.
+        this.peerConnection.restartIce();
+      }
+    };
+
     this.peerConnection.ontrack = (event) => {
       const remoteStream = event.streams[0] || new MediaStream([event.track]);
       if (event.track.kind === 'audio') {
         this.remoteAudioStream = remoteStream;
-        const remoteAudio = document.getElementById('remote-audio') as HTMLAudioElement | null;
-        if (remoteAudio) {
-          remoteAudio.srcObject = remoteStream;
-          void remoteAudio.play().catch(() => undefined);
-        }
+        this.attachRemoteAudio(remoteStream);
       } else {
         this.remoteVideoStream = remoteStream;
         const remoteVideo = document.getElementById('remote-video') as HTMLVideoElement | null;
@@ -70,6 +80,24 @@ export class WebRTCService {
         }
       }
     };
+  }
+
+  /**
+   * The call screen can mount after the first track event, so keep trying for a
+   * short time until the hidden audio element exists.
+   */
+  private attachRemoteAudio(stream: MediaStream, attempts = 0): void {
+    const remoteAudio = document.getElementById('remote-audio') as HTMLAudioElement | null;
+    if (remoteAudio) {
+      remoteAudio.srcObject = stream;
+      remoteAudio.muted = false;
+      remoteAudio.volume = 1;
+      void remoteAudio.play().catch(() => undefined);
+      return;
+    }
+    if (attempts < 20) {
+      window.setTimeout(() => this.attachRemoteAudio(stream, attempts + 1), 250);
+    }
   }
 
   getRemoteStreams(): { audio: MediaStream | null; video: MediaStream | null } {
@@ -115,7 +143,21 @@ export class WebRTCService {
     const localVideo = document.getElementById('local-video') as HTMLVideoElement;
     if (localVideo) localVideo.srcObject = this.localStream;
 
+    const audioSenders = this.peerConnection?.getSenders().filter(sender => sender.track?.kind === 'audio') || [];
+    const hasAudioTransceiver = this.peerConnection?.getTransceivers().some(t => t.sender.track?.kind === 'audio' || t.receiver.track?.kind === 'audio');
+    if (this.peerConnection && audio && !hasAudioTransceiver && !audioSenders.length) {
+      // Always negotiate one audio line, even if the microphone starts late.
+      this.peerConnection.addTransceiver('audio', { direction: 'sendrecv' });
+    }
+
     this.localStream.getTracks().forEach((track) => {
+      if (track.kind === 'audio') {
+        const existingSender = this.peerConnection?.getTransceivers().find(t => t.receiver.track?.kind === 'audio' || t.sender.track?.kind === 'audio')?.sender;
+        if (existingSender) {
+          void existingSender.replaceTrack(track).catch(error => console.error('Could not attach the microphone:', error));
+          return;
+        }
+      }
       this.peerConnection?.addTrack(track, this.localStream!);
     });
 
@@ -210,6 +252,10 @@ export class WebRTCService {
 
   toggleAudio(enabled: boolean): void {
     this.localStream?.getAudioTracks().forEach((t) => { t.enabled = enabled; });
+    // Keep the sender track live so the other side hears the recoverd stream.
+    this.peerConnection?.getSenders().forEach(sender => {
+      if (sender.track?.kind === 'audio') sender.track.enabled = enabled;
+    });
   }
 
   toggleVideo(enabled: boolean): void {

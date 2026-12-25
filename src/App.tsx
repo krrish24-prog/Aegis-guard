@@ -110,7 +110,8 @@ import {
   CircleDashed,
   MonitorSmartphone,
   QrCode,
-  Smile
+  Smile,
+  Film
 } from 'lucide-react';
 import EmojiPicker, { Theme, EmojiStyle } from 'emoji-picker-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -152,6 +153,7 @@ import SecurityDashboard from './components/SecurityDashboard';
 import AdminDashboard from './components/AdminDashboard';
 import MessageActions from './components/MessageActions';
 import VoiceRecorder from './components/VoiceRecorder';
+import GifPicker from './components/GifPicker';
 import type { CallSession, CallType, MessageReaction, ForwardedMessageMeta, VoiceMessageMeta } from './types';
 import { translations, Language } from './translations';
 import { clsx, type ClassValue } from 'clsx';
@@ -527,6 +529,10 @@ const assessVishingTranscript = (transcript: string): SecurityAnalysis => {
     { label: 'Urgent pressure or threat', pattern: /\b(immediately|right now|within minutes|act now|urgent|account (will be|is) (frozen|locked|suspended)|arrest(ed)?|legal action)\b/ },
     { label: 'Authority or support impersonation', pattern: /\b(bank security|fraud department|government agent|police officer|tax department|microsoft support|apple support|technical support)\b/ },
     { label: 'Request to keep the call secret', pattern: /\b(don't tell anyone|do not tell anyone|keep this (secret|confidential)|don't hang up|do not hang up)\b/ },
+    { label: 'Asks you to open a link or website', pattern: /\b(click|open|visit|go to|type|enter)\b.{0,30}\b(link|website|site|url|page|portal)\b/ },
+    { label: 'Says a link, form or code will be sent', pattern: /\b(send|sending|sent|share|sharing)\b.{0,30}\b(link|code|form|email|message|sms|text)\b/ },
+    { label: 'Says an account, card or device has a problem', pattern: /\b(account|card|profile|device)\b.{0,25}\b(locked|suspended|compromised|hacked|blocked|flagged|under review)\b/ },
+    { label: 'Reads out a web address', pattern: /\b(www|http|dot com|dot net|dot in|slash)\b/ },
   ];
   const matches = indicators.filter(indicator => indicator.pattern.test(text));
   const sensitiveRequest = matches.some(match => match.label.startsWith('Requests for'));
@@ -535,7 +541,7 @@ const assessVishingTranscript = (transcript: string): SecurityAnalysis => {
   return {
     isSafe: !suspicious,
     score: suspicious ? Math.max(5, 45 - matches.length * 10) : matches.length ? 75 : 96,
-    threatType: suspicious ? 'phishing' : 'none',
+    threatType: suspicious ? 'vishing' : 'none',
     summary: suspicious
       ? 'This conversation contains common voice-phishing warning signs. Stop before sharing codes, passwords, money, or device access. Contact the organization using a number you already trust.'
       : matches.length
@@ -897,6 +903,7 @@ export default function App() {
   const [newMessage, setNewMessage] = useState('');
   const [streamingAIMessage, setStreamingAIMessage] = useState<{chatId: string, text: string} | null>(null);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showGifPicker, setShowGifPicker] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
 
@@ -1329,10 +1336,16 @@ export default function App() {
       setCallSecurityStatus(analysis);
       if (!analysis.isSafe && !callThreatWarnedRef.current) {
         callThreatWarnedRef.current = true;
-        showToast('Vishing warning: pause and independently verify this caller');
+        showToast('Vishing speech detected: verify this caller before you act');
+        const flaggedSessionId = activeCallSessionIdRef.current;
+        if (flaggedSessionId) {
+          void updateCallSession(flaggedSessionId, { vishingFlagged: true, securityAnalysis: analysis })
+            .catch(error => console.warn('Could not mark the call as vishing:', error));
+        }
       }
-      if (activeCallSessionId && entries.length) {
-        void appendCallTranscriptEntries(activeCallSessionId, entries)
+      const sessionIdForTranscript = activeCallSessionIdRef.current;
+      if (sessionIdForTranscript && entries.length) {
+        void appendCallTranscriptEntries(sessionIdForTranscript, entries)
           .catch(error => console.warn('Could not share live call transcript:', error));
       }
     };
@@ -1489,17 +1502,28 @@ export default function App() {
         remoteVideo.srcObject = streams.video;
         void remoteVideo.play().catch(() => undefined);
       }
-      if (remoteAudio && streams?.audio && remoteAudio.srcObject !== streams.audio) {
-        remoteAudio.srcObject = streams.audio;
-        void remoteAudio.play().catch(() => undefined);
+      if (remoteAudio && streams?.audio) {
+        if (remoteAudio.srcObject !== streams.audio) remoteAudio.srcObject = streams.audio;
+        remoteAudio.muted = false;
+        remoteAudio.volume = 1;
+        if (remoteAudio.paused) void remoteAudio.play().catch(() => undefined);
       }
+      return Boolean(remoteAudio?.srcObject);
     };
-    const frame = window.requestAnimationFrame(attachRemoteMedia);
-    return () => window.cancelAnimationFrame(frame);
+    // The call panel can mount after the first track arrives, so retry for a while.
+    let tries = 0;
+    attachRemoteMedia();
+    const interval = window.setInterval(() => {
+      tries += 1;
+      const attached = attachRemoteMedia();
+      if (attached || tries > 40) window.clearInterval(interval);
+    }, 500);
+    return () => window.clearInterval(interval);
   }, [activeVideoCall]);
   const [isCalling, setIsCalling] = useState<boolean>(false);
   const [callTranscript, setCallTranscript] = useState<CallTranscriptEntry[]>([]);
   const callTranscriptRef = useRef<CallTranscriptEntry[]>([]);
+  const activeCallSessionIdRef = useRef<string | null>(null);
   const speechRecognitionRef = useRef<any>(null);
   const [callGuardStatus, setCallGuardStatus] = useState('Vishing guard is starting');
   const [callConnectionStatus, setCallConnectionStatus] = useState<'ringing' | 'connected'>('ringing');
@@ -2003,6 +2027,10 @@ export default function App() {
   const [messageSearchResults, setMessageSearchResults] = useState<Array<{ chatId: string; messageId: string; preview: string; senderId: string }>>([]);
   const [activeMeetingRoom, setActiveMeetingRoom] = useState<string | null>(null);
   const [activeCallSessionId, setActiveCallSessionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    activeCallSessionIdRef.current = activeCallSessionId;
+  }, [activeCallSessionId]);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [incomingCallerName, setIncomingCallerName] = useState('');
   const [callHistory, setCallHistory] = useState<CallSession[]>([]);
@@ -2503,13 +2531,21 @@ export default function App() {
         ? (callData.transcriptEntries as CallTranscriptEntry[]).slice(-40)
         : [];
       if (transcriptEntries.length) {
-        callTranscriptRef.current = transcriptEntries;
-        setCallTranscript(transcriptEntries);
-        const transcriptAnalysis = assessVishingTranscript(transcriptEntries.map(entry => entry.text).join(' ').slice(-6000));
+        // Both phones publish their own words, so the check hears both speakers.
+        const merged = [...callTranscriptRef.current, ...transcriptEntries]
+          .filter((entry, index, list) => list.findIndex(other =>
+            other.speakerId === entry.speakerId && other.createdAt === entry.createdAt && other.text === entry.text) === index)
+          .sort((a, b) => Number(a.createdAt) - Number(b.createdAt))
+          .slice(-40);
+        callTranscriptRef.current = merged;
+        setCallTranscript(merged);
+        const transcriptAnalysis = assessVishingTranscript(merged.map(entry => entry.text).join(' ').slice(-6000));
         setCallSecurityStatus(transcriptAnalysis);
         if (!transcriptAnalysis.isSafe && !callThreatWarnedRef.current) {
           callThreatWarnedRef.current = true;
-          showToast('Vishing warning: pause and independently verify this caller');
+          showToast('Vishing speech detected: verify this caller before you act');
+          void updateCallSession(activeCallSessionId, { vishingFlagged: true, securityAnalysis: transcriptAnalysis })
+            .catch(error => console.warn('Could not mark the call as vishing:', error));
         }
       }
       const status = callData.status;
@@ -3002,15 +3038,42 @@ export default function App() {
   const handlePinMessage = async (msgId: string) => {
     if (!selectedChatId || !user) return;
     const msg = messages.find(m => m.id === msgId);
-    await MessageEnhancementsService.pinMessage(selectedChatId, msgId, user.uid, msg?.source || 'messages');
+    const chatId = selectedChatId;
+    const source = msg?.source || 'messages';
+    // Close the action panel first, so it never stays open when the write is slow.
     setActiveMessageActions(null);
+    setMessages(prev => prev.map(item => item.id === msgId ? { ...item, pinnedAt: Timestamp.now(), pinnedBy: user.uid } : item));
+    try {
+      await MessageEnhancementsService.pinMessage(chatId, msgId, user.uid, source);
+      showToast('Message pinned');
+    } catch (error) {
+      console.error('Pin failed:', error);
+      setMessages(prev => prev.map(item => item.id === msgId ? { ...item, pinnedAt: undefined, pinnedBy: undefined } : item));
+      showToast('Could not pin this message. Check your connection and try again.');
+    }
   };
 
   const handleUnpinMessage = async (msgId: string) => {
     if (!selectedChatId) return;
     const msg = messages.find(m => m.id === msgId);
-    await MessageEnhancementsService.unpinMessage(selectedChatId, msgId, msg?.source || 'messages');
+    const chatId = selectedChatId;
+    const source = msg?.source || 'messages';
     setActiveMessageActions(null);
+    setMessages(prev => prev.map(item => item.id === msgId ? { ...item, pinnedAt: undefined, pinnedBy: undefined } : item));
+    try {
+      await MessageEnhancementsService.unpinMessage(chatId, msgId, source);
+      showToast('Message unpinned');
+    } catch (error) {
+      console.error('Unpin failed:', error);
+      setMessages(prev => prev.map(item => item.id === msgId ? { ...item, pinnedAt: msg?.pinnedAt, pinnedBy: msg?.pinnedBy } : item));
+      showToast('Could not unpin this message. Check your connection and try again.');
+    }
+  };
+
+  const handleGifSelect = (dataUrl: string, title: string) => {
+    setSelectedImage(dataUrl);
+    setShowGifPicker(false);
+    showToast(`${title} GIF is ready. Tap send.`);
   };
 
   const handleForwardMessage = async (targetChatId: string) => {
@@ -4100,6 +4163,7 @@ export default function App() {
     console.log("sendMessage: Form submitted");
     e.preventDefault();
     setShowEmojiPicker(false);
+    setShowGifPicker(false);
     
     // Use immediate values if provided, otherwise fallback to state
     let fileToUse = immediateFile || selectedFile;
@@ -7073,6 +7137,11 @@ export default function App() {
                     </button>
                   </div>
                 )}
+                {showGifPicker && (
+                  <div className="mb-3">
+                    <GifPicker theme={theme} onSelect={handleGifSelect} onClose={() => setShowGifPicker(false)} />
+                  </div>
+                )}
                 <form onSubmit={sendMessage} className="flex flex-wrap md:flex-nowrap items-center gap-3 max-md:gap-2 max-md:w-full max-md:min-w-0">
                   <div className="flex items-center gap-1 max-md:order-1 max-md:w-full max-md:shrink-0 max-md:justify-between max-md:pb-1">
                     {selectedChat?.type === 'group' && (
@@ -7274,6 +7343,19 @@ export default function App() {
                       <ImageIcon className="w-5 h-5" />
                       <input type="file" accept="image/*" className="hidden" onChange={handleImageSelect} />
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => { setShowGifPicker(prev => !prev); setShowEmojiPicker(false); }}
+                      className={cn(
+                        "p-2 rounded-lg transition-all",
+                        showGifPicker
+                          ? "text-emerald-600 bg-emerald-500/15 ring-1 ring-emerald-500/40"
+                          : theme === 'glow' ? "text-emerald-500 hover:bg-emerald-500/20" : "text-zinc-500 hover:bg-zinc-100"
+                      )}
+                      title="Send GIF"
+                    >
+                      <Film className="w-5 h-5" />
+                    </button>
                     {selectedChat?.type !== 'ai' && (
                       <>
                         <label 
@@ -10197,7 +10279,7 @@ export default function App() {
                       className="px-4 py-2 bg-red-500 backdrop-blur-md border border-red-600 rounded-full flex items-center gap-2 shadow-lg shadow-red-500/40"
                     >
                       <ShieldAlert className="w-4 h-4 text-white" />
-                      <span className="text-xs font-bold text-white uppercase tracking-widest">Threat Detected</span>
+                      <span className="text-xs font-bold text-white uppercase tracking-widest">Vishing speech detected</span>
                     </motion.div>
                   )}
                 </div>
@@ -10295,7 +10377,7 @@ export default function App() {
                       ? "bg-red-500/20 border-red-500/40" 
                       : "bg-black/40 border-white/10"
                   )}>
-                    <h4 className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">Local Vishing Check</h4>
+                    <h4 className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">Vishing speech check</h4>
                     {callSecurityStatus ? (
                       <div className="space-y-3">
                         <div className="flex items-center gap-2">
@@ -10314,6 +10396,11 @@ export default function App() {
                         <p className="text-[11px] text-white/70 leading-relaxed">
                           {callSecurityStatus.summary}
                         </p>
+                        {!callSecurityStatus.isSafe && callSecurityStatus.points?.length ? (
+                          <ul className="list-disc space-y-1 pl-4 text-[10px] font-bold uppercase tracking-wider text-red-300">
+                            {callSecurityStatus.points.map(point => <li key={point}>{point}</li>)}
+                          </ul>
+                        ) : null}
                       </div>
                     ) : (
                       <p className="text-[11px] text-zinc-500 italic">{callGuardStatus}. Browser speech recognition is required for live checks.</p>

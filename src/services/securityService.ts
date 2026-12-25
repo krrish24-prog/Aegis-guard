@@ -3,7 +3,7 @@ import { authenticatedFetch } from "./apiClient";
 export interface SecurityAnalysis {
   isSafe: boolean;
   score: number; // 0 (Dangerous) to 100 (Safe)
-  threatType: 'none' | 'phishing' | 'malicious_link' | 'steganography' | 'cryptography';
+  threatType: 'none' | 'phishing' | 'vishing' | 'malicious_link' | 'steganography' | 'cryptography';
   summary: string;
   points: string[];
   steganographyReport: string;
