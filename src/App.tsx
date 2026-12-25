@@ -89,6 +89,7 @@ import {
   Smartphone,
   HelpCircle,
   History,
+  RotateCcw,
   Trash2,
   UserPlus,
   Calendar,
@@ -925,6 +926,7 @@ export default function App() {
   const [groupMemberSearch, setGroupMemberSearch] = useState('');
   const [showClearChatOptions, setShowClearChatOptions] = useState(false);
   const [isClearingChat, setIsClearingChat] = useState(false);
+  const [isRestoringChats, setIsRestoringChats] = useState(false);
   const groupMemberOptions = useMemo(() => {
     const usersByUid = new Map<string, UserProfile>();
     allUsers.forEach(candidate => {
@@ -2982,6 +2984,55 @@ export default function App() {
       handleFirestoreError(error, OperationType.UPDATE, `conversations/${selectedChatId}`);
     } finally {
       setIsClearingChat(false);
+    }
+  };
+
+  // Bring back chats that were removed with "Delete chat for me" or "Delete
+  // contact". Those only hide the chat, so the data is still in the database.
+  const restoreDeletedChats = async () => {
+    if (!user) return;
+    setIsRestoringChats(true);
+    try {
+      const keys = [user.uid, user.email?.toLowerCase()].filter(Boolean) as string[];
+      const found = new Map<string, { ref: any; deletedFor: string[] }>();
+      for (const key of keys) {
+        const snap = await getDocs(query(
+          collection(db, 'conversations'),
+          where('participants', 'array-contains', key)
+        ));
+        snap.docs.forEach(d => {
+          if (found.has(d.id)) return;
+          const data = d.data();
+          found.set(d.id, {
+            ref: d.ref,
+            deletedFor: Array.isArray(data.deletedFor) ? data.deletedFor : [],
+          });
+        });
+      }
+
+      let restored = 0;
+      for (const [chatId, entry] of found) {
+        if (!entry.deletedFor.some(k => keys.includes(k))) continue;
+        const updates: Record<string, unknown> = { deletedFor: arrayRemove(...keys) };
+        for (const key of keys) updates[`resetAt_${key}`] = deleteField();
+        await updateDoc(entry.ref, updates);
+        setChatResetTimestamps(prev => {
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        restored += 1;
+      }
+
+      showToast(restored > 0
+        ? `${restored} chat${restored === 1 ? '' : 's'} restored`
+        : 'No deleted chats found. If you used Clear All Chats, the data was removed for good.');
+    } catch (error) {
+      console.error('Could not restore deleted chats:', error);
+      handleFirestoreError(error, OperationType.UPDATE, 'conversations');
+      showToast('Could not restore the chats. Check your connection.');
+    } finally {
+      setIsRestoringChats(false);
     }
   };
 
@@ -9519,6 +9570,14 @@ export default function App() {
                           >
                             <span>{t.chatBackup || 'Chat Backup'}</span>
                             <History className="w-4 h-4 text-zinc-400" />
+                          </button>
+                          <button
+                            onClick={() => { void restoreDeletedChats(); }}
+                            disabled={isRestoringChats}
+                            className="w-full flex items-center justify-between text-sm font-medium text-zinc-700 hover:bg-black/5 p-2 rounded-xl transition-all disabled:opacity-50"
+                          >
+                            <span>{isRestoringChats ? 'Restoring chats...' : 'Restore deleted chats'}</span>
+                            <RotateCcw className="w-4 h-4 text-zinc-400" />
                           </button>
                           <button 
                             onClick={async () => {
