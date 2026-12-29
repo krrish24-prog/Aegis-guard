@@ -10,4 +10,17 @@ coverage/
 !.env.example
 /github deploy AP/
 .freebuff/
-.freebuff/
+
+# Android signing key. Never commit this file.
+android/*.keystore
+android/*.jks
+android/keystore-password.txt
+android/local.properties
+android/.gradle/
+android/gradle*.log
+
+# Bubblewrap build output
+android/app/build/
+android/build/
+android/*.aab
+android/bubblewrap-install.log

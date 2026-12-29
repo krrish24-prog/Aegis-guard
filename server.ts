@@ -149,6 +149,10 @@ const sanitizeApiKey = (value?: string) =>
     .replace(/^Bearer\s+/i, "")
     .trim();
 
+// Shows which key reached the server without printing the secret.
+const keyFingerprint = (key: string) =>
+  key.length <= 12 ? `length ${key.length}` : `${key.slice(0, 9)}...${key.slice(-4)} (length ${key.length})`;
+
 const getAIClient = (): AiClient | null => {
   const apiKey = sanitizeApiKey(process.env.NVIDIA_API_KEY);
   if (apiKey) {
@@ -159,7 +163,7 @@ const getAIClient = (): AiClient | null => {
     if (process.env.NVIDIA_MODEL && process.env.NVIDIA_MODEL !== model) {
       console.warn(`NVIDIA_MODEL ${process.env.NVIDIA_MODEL} is retired; using ${model} instead.`);
     }
-    console.log(`NVIDIA API key loaded; using model ${model}`);
+    console.log(`NVIDIA API key loaded (${keyFingerprint(apiKey)}); using model ${model}`);
     return {
       type: "nvidia",
       apiKey,
@@ -695,8 +699,9 @@ async function startServer() {
       if (response.ok) break;
 
       lastErrorText = await response.text();
-      // 410 = model retired, 404 = model not served for this account.
-      const retired = response.status === 410 || response.status === 404;
+      // 410 = model retired, 404 = model not served for this account,
+      // 403 = model blocked for this account or region. Try the fallback model.
+      const retired = response.status === 410 || response.status === 404 || response.status === 403;
       const isLastModel = model === modelsToTry[modelsToTry.length - 1];
       if (!retired || isLastModel) break;
 
@@ -1234,6 +1239,17 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
+  });
+
+  // Digital Asset Links file for the Android app. Express static skips dot folders,
+  // so serve it here for both development and production.
+  app.get("/.well-known/assetlinks.json", (_req, res) => {
+    const publicFile = path.resolve(process.cwd(), "public/.well-known/assetlinks.json");
+    const distFile = path.resolve(process.cwd(), "dist/.well-known/assetlinks.json");
+    const file = fs.existsSync(distFile) ? distFile : publicFile;
+    res.setHeader("Content-Type", "application/json");
+    res.setHeader("Cache-Control", "public, max-age=300");
+    res.sendFile(file);
   });
 
   // Vite middleware for development

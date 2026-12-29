@@ -8805,6 +8805,13 @@ export default function App() {
                             <Shield className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                             <span className="text-sm font-bold text-zinc-900">Privacy Policy</span>
                           </button>
+                          <button onClick={() => window.open('/account-deletion.html', '_blank')} className={cn(
+                            "w-full p-4 rounded-2xl border flex items-center gap-3 transition-all",
+                            theme === 'glow' ? "bg-emerald-900/20 border-emerald-500/20 hover:bg-emerald-900/30" : "bg-zinc-50 border-zinc-100 hover:bg-zinc-100"
+                          )}>
+                            <Trash2 className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
+                            <span className="text-sm font-bold text-zinc-900">Delete My Account</span>
+                          </button>
                           <button
                             onClick={() => document.getElementById('contact-feedback-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
                             className={cn(
