@@ -60,6 +60,20 @@ const resolveNvidiaVisionModel = (
   return RETIRED_NVIDIA_MODELS.get(normalized) || normalized || FALLBACK_NVIDIA_VISION_MODEL;
 };
 
+// A photo needs a model that can read images. If the first one is not served for
+// this account, the next one is tried, so a photo scan does not fail closed.
+const VISION_MODEL_CANDIDATES = [
+  "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "moonshotai/kimi-k3.1-pro",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+];
+
+const visionModelCandidates = (): string[] => {
+  const preferred = resolveNvidiaVisionModel();
+  const list = [preferred, ...VISION_MODEL_CANDIDATES.map((id) => resolveNvidiaVisionModel(id))];
+  return [...new Set(list.filter(Boolean))];
+};
+
 // Text/document analysis uses the same model family as vision, because the larger
 // 550B model is not served for every account (NVIDIA returns 404 for it).
 const ANALYSIS_NVIDIA_MODEL = resolveNvidiaModel(
@@ -686,6 +700,10 @@ async function startServer() {
     model?: string;
     /** Analysis returns fixed JSON, so the model does not need to think first. */
     disableThinking?: boolean;
+    /** Analysis endpoints: ask the API for a JSON object only. */
+    jsonMode?: boolean;
+    /** Try these models in order (used for images, where a text model cannot help). */
+    modelCandidates?: string[];
   }) => {
     const aiClient = getAIClient();
     if (!aiClient || aiClient.type !== "nvidia") {
@@ -693,9 +711,11 @@ async function startServer() {
     }
 
     const requestedModel = params.model || aiClient.model;
-    const modelsToTry = requestedModel === SAFETY_NVIDIA_MODEL
-      ? [requestedModel]
-      : [requestedModel, SAFETY_NVIDIA_MODEL];
+    const modelsToTry = params.modelCandidates?.length
+      ? [...new Set([requestedModel, ...params.modelCandidates])]
+      : requestedModel === SAFETY_NVIDIA_MODEL
+        ? [requestedModel]
+        : [requestedModel, SAFETY_NVIDIA_MODEL];
 
     let response: Response | null = null;
     let lastErrorText = "";
@@ -708,16 +728,20 @@ async function startServer() {
     const MAX_ATTEMPTS = 3;
 
     // Nemotron models keep their reasoning inside the answer budget when thinking
-    // is on. For an image or file scan that can use every token and return an empty
-    // answer, which is why photos failed. Ask for thinking off, and fall back to the
-    // plain request if a model does not accept the flag.
-    const bodyVariants = params.disableThinking ? [true, false] : [false];
+    // is on. Thinking defaults to high, so an image scan can spend every token on
+    // reasoning and return an empty answer. That is why photos failed. The API
+    // documents `reasoning_effort: "none"` to turn it off; `chat_template_kwargs`
+    // is only a fallback for models that reject the field.
+    const bodyVariants: Array<{ reasoningEffort: boolean; jsonMode: boolean }> = [];
+    if (params.disableThinking) bodyVariants.push({ reasoningEffort: true, jsonMode: params.jsonMode === true });
+    bodyVariants.push({ reasoningEffort: false, jsonMode: params.jsonMode === true });
+    if (params.disableThinking && params.jsonMode) bodyVariants.push({ reasoningEffort: false, jsonMode: false });
 
     for (const model of modelsToTry) {
       usedModel = model;
       let served = false;
 
-      for (const sendThinkingFlag of bodyVariants) {
+      for (const variant of bodyVariants) {
         const requestBody: Record<string, unknown> = {
           model,
           messages: params.messages,
@@ -725,8 +749,12 @@ async function startServer() {
           max_tokens: params.maxTokens || DEFAULT_MAX_TOKENS,
           stream: !!params.stream,
         };
-        if (sendThinkingFlag) {
+        if (variant.reasoningEffort) {
+          requestBody.reasoning_effort = "none";
           requestBody.chat_template_kwargs = { enable_thinking: false };
+        }
+        if (variant.jsonMode) {
+          requestBody.response_format = { type: "json_object" };
         }
 
         for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
@@ -760,10 +788,11 @@ async function startServer() {
         if (served) break;
 
         // The model refused the request shape, not the model name. Try the same
-        // model again without the thinking flag before changing model.
+        // model again without the field it rejected before changing model.
         const shapeRejected = response?.status === 400 || response?.status === 422;
-        if (sendThinkingFlag && shapeRejected) {
-          console.warn(`NVIDIA ${model} rejected the thinking flag (${response?.status}); retrying without it.`);
+        const hasAnotherShape = variant !== bodyVariants[bodyVariants.length - 1];
+        if (shapeRejected && hasAnotherShape) {
+          console.warn(`NVIDIA ${model} rejected the request shape (${response?.status}); retrying without the optional fields.`, lastErrorText.slice(0, 200));
           continue;
         }
         break;
@@ -815,6 +844,7 @@ async function startServer() {
     maxTokens?: number;
     model?: string;
     disableThinking?: boolean;
+    jsonMode?: boolean;
   }) => {
     const hasImage = params.messages.some(
       (message) =>
@@ -823,10 +853,12 @@ async function startServer() {
     );
 
     if (hasImage) {
+      const visionModels = visionModelCandidates();
       const imageTokens = Math.max(params.maxTokens || 0, 2_500);
       const imageResponse = await createNvidiaCompletion({
         ...params,
-        model: resolveNvidiaVisionModel(),
+        model: visionModels[0],
+        modelCandidates: visionModels,
         maxTokens: imageTokens,
         disableThinking: true,
       });
@@ -837,11 +869,16 @@ async function startServer() {
       const imageChoice = imageResponse?.choices?.[0];
       const imageText =
         typeof imageChoice?.message?.content === "string" ? imageChoice.message.content.trim() : "";
+      const reasoningTokens = imageResponse?.usage?.completion_tokens_details?.reasoning_tokens;
+      console.log(
+        `Vision scan: model=${imageResponse?.model || visionModels[0]}, chars=${imageText.length}, finish=${imageChoice?.finish_reason || "unknown"}, reasoningTokens=${reasoningTokens ?? 0}`
+      );
       if (!imageText) {
         console.warn(`Vision answer was empty; retrying with max_tokens=${imageTokens * 2}.`);
         return createNvidiaCompletion({
           ...params,
-          model: resolveNvidiaVisionModel(),
+          model: visionModels[0],
+          modelCandidates: visionModels,
           maxTokens: imageTokens * 2,
           disableThinking: false,
         });
@@ -1095,6 +1132,7 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         maxTokens: useFastModel ? ANALYSIS_FAST_MAX_TOKENS : ANALYSIS_MAX_TOKENS,
         model: useFastModel ? SAFETY_NVIDIA_MODEL : ANALYSIS_NVIDIA_MODEL,
         disableThinking: true,
+        jsonMode: true,
       });
 
       const analysisPayload = extractModelJson(response);

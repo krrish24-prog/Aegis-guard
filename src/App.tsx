@@ -10932,6 +10932,30 @@ export default function App() {
                             className="w-full h-full object-cover"
                             referrerPolicy="no-referrer"
                           />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                const imageUrl = showSecurityReport.decryptedImageUrl;
+                                if (!imageUrl) return;
+                                const mime = /^data:([^;,]+)/i.exec(imageUrl)?.[1] || 'image/jpeg';
+                                const ext = (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '') || 'jpg';
+                                const fileName = `aegis-photo-${format(new Date(), 'yyyyMMdd_HHmmss')}.${ext}`;
+                                const outcome = await shareDecryptedFile(imageUrl, fileName);
+                                if (outcome === 'saved') {
+                                  alert('This browser cannot open the share sheet. The photo is saved on your device. Attach it in Telegram, WhatsApp or another app to share it.');
+                                }
+                              } catch (err: any) {
+                                console.error('Photo share failed', err);
+                                alert(`Could not share the photo. ${err?.message || ''}`.trim());
+                              }
+                            }}
+                            className="absolute top-2 right-2 flex items-center gap-1 rounded-lg bg-black/60 px-2 py-1.5 text-[10px] font-bold text-white backdrop-blur transition-colors hover:bg-black/80"
+                            title="Share this photo to Telegram, WhatsApp and other apps"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            Share
+                          </button>
                         </div>
                       )}
                       {showSecurityReport.decryptedContent && (
