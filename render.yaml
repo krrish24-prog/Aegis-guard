@@ -27,6 +27,12 @@ services:
         sync: false
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: DELETION_EMAIL_FROM
+        value: Aegis Guard <no-reply@aegisguard.app>
+      - key: PUBLIC_BASE_URL
+        value: https://aegis-guard-sjfn.onrender.com
       - key: B2_KEY_ID
         sync: false
       - key: B2_APPLICATION_KEY

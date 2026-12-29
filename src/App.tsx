@@ -128,6 +128,7 @@ import { DeviceService } from './services/deviceService';
 import { SessionService } from './services/sessionService';
 import { KeyManagementService } from './services/keyManagementService';
 import { downloadDecryptedFile, saveBlob, base64ToBlob } from './services/fileDownloadService';
+import { shareDecryptedFile } from './services/fileShareService';
 import { loadVaultFiles, addVaultFile, readVaultFile, deleteVaultFile, VAULT_MAX_BYTES, VaultFile } from './services/vaultService';
 import { ThreatIntelligenceService } from './services/threatIntelligenceService';
 import { decryptMessageMedia, buildFileDataInfo, isUsableFilePayload, resolveMessageFileData } from './services/messageMediaService';
@@ -6875,6 +6876,33 @@ export default function App() {
                                       <span className="text-xs font-bold">Photo upload failed</span>
                                     </div>
                                   )}
+                                  {msg.status !== 'error' && msg.imageUrl !== 'uploading...' && (
+                                    <button
+                                      type="button"
+                                      onClick={async (e) => {
+                                        e.stopPropagation();
+                                        try {
+                                          const imageUrl = msg.decryptedImageUrl;
+                                          if (!imageUrl) return;
+                                          const mime = /^data:([^;,]+)/i.exec(imageUrl)?.[1] || 'image/jpeg';
+                                          const ext = (mime.split('/')[1] || 'jpg').replace('jpeg', 'jpg').replace(/[^a-z0-9]/gi, '') || 'jpg';
+                                          const fileName = `aegis-photo-${format(new Date(), 'yyyyMMdd_HHmmss')}.${ext}`;
+                                          const outcome = await shareDecryptedFile(imageUrl, fileName);
+                                          if (outcome === 'saved') {
+                                            alert('This browser cannot open the share sheet. The photo is saved on your device. Attach it in Telegram, WhatsApp or another app to share it.');
+                                          }
+                                        } catch (err: any) {
+                                          console.error('Photo share failed', err);
+                                          alert(`Could not share the photo. ${err?.message || ''}`.trim());
+                                        }
+                                      }}
+                                      className="absolute top-2 left-2 z-20 flex items-center gap-1 rounded-lg bg-black/60 px-2 py-1.5 text-[10px] font-bold text-white backdrop-blur transition-colors hover:bg-black/80"
+                                      title="Share this photo to Telegram, WhatsApp and other apps"
+                                    >
+                                      <Share2 className="w-3.5 h-3.5" />
+                                      <span className="hidden sm:inline">Share</span>
+                                    </button>
+                                  )}
                                   {msg.securityStatus?.isSafe &&
                                     msg.status !== 'error' &&
                                     msg.imageUrl !== 'uploading...' && (
@@ -6937,6 +6965,45 @@ export default function App() {
                                     </div>
                                   </div>
                                   <div className="shrink-0 relative flex items-center justify-center">
+                                    {msg.status !== 'error' && msg.fileUrl !== 'uploading...' && (msg.decryptedFileData || msg.fileUrl) ? (
+                                      <button
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          try {
+                                            const keys = await EncryptionService.getOrCreateKeyPair(user.uid);
+                                            const fileName = msg.decryptedFileName || 'secure_file';
+                                            let finalData = isUsableFilePayload(msg.decryptedFileData) ? msg.decryptedFileData : undefined;
+                                            if (!finalData) {
+                                              finalData = await resolveMessageFileData(
+                                                msg,
+                                                user.uid,
+                                                user.email,
+                                                keys.privateKey,
+                                                msg.decryptedFileName,
+                                              );
+                                            }
+                                            if (!finalData) {
+                                              alert("Unable to decrypt file. Keys may be missing.");
+                                              return;
+                                            }
+                                            const outcome = await shareDecryptedFile(finalData, fileName);
+                                            if (outcome === 'saved') {
+                                              alert('This browser cannot open the share sheet. The file is saved on your device. Attach it in Telegram, WhatsApp or another app to share it.');
+                                            }
+                                          } catch (err: any) {
+                                            console.error("Failed to share file.", err);
+                                            alert(`Could not share the file. ${err?.message || ''}`.trim());
+                                          }
+                                        }}
+                                        className={cn(
+                                          "p-2 rounded-lg transition-all",
+                                          theme === 'glow' ? "hover:bg-emerald-500/20 text-emerald-400" : "hover:bg-emerald-500/10 text-emerald-600"
+                                        )}
+                                        title="Share file to Telegram, WhatsApp and other apps"
+                                      >
+                                        <Share2 className="w-4 h-4" />
+                                      </button>
+                                    ) : null}
                                     {(msg.fileUrl === 'uploading...' && msg.status !== 'error') ? (
                                       <div className="flex bg-black/5 rounded-full relative">
                                         <div className="w-10 h-10 flex items-center justify-center border-2 border-t-emerald-500 border-zinc-200 rounded-full animate-spin"></div>
