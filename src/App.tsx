@@ -2076,6 +2076,24 @@ export default function App() {
     const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
     setIsAppInstalled(standalone);
 
+    // Android lists the Play Store app only when the site and the app are linked
+    // through assetlinks.json. A match means the app is already on this device,
+    // so the card shows Installed instead of an Install button.
+    const detectInstalledApp = async () => {
+      const nav = navigator as Navigator & { getInstalledRelatedApps?: () => Promise<any[]> };
+      if (typeof nav.getInstalledRelatedApps !== 'function') return;
+      try {
+        const apps = await nav.getInstalledRelatedApps();
+        if (Array.isArray(apps) && apps.length > 0) {
+          setInstallPrompt(null);
+          setIsAppInstalled(true);
+        }
+      } catch (error) {
+        console.warn('Could not check for the installed app:', error);
+      }
+    };
+    void detectInstalledApp();
+
     const handleInstallPrompt = (event: Event) => {
       event.preventDefault();
       setInstallPrompt(event);
@@ -8443,13 +8461,31 @@ export default function App() {
                             <div className="min-w-0">
                               <p className="text-sm font-bold text-zinc-900">Install Aegis Guard</p>
                               <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>
-                                {isAppInstalled ? 'Aegis Guard is installed with the app logo.' : 'Install on mobile or desktop with the Aegis Guard logo.'}
+                                {isAppInstalled ? 'Aegis Guard is installed on this device.' : 'Tap Install to add Aegis Guard to this device.'}
                               </p>
                             </div>
                           </div>
-                          <button onClick={installWebApp} className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-colors shrink-0">
-                            {isAppInstalled ? 'Open App' : 'Install'}
-                          </button>
+                          {isAppInstalled ? (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className={cn(
+                                "flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold",
+                                theme === 'glow' ? "bg-emerald-500/15 text-emerald-400" : "bg-emerald-100 text-emerald-700"
+                              )}>
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Installed
+                              </span>
+                              <button onClick={installWebApp} className={cn(
+                                "text-xs font-bold hover:underline",
+                                theme === 'glow' ? "text-emerald-400" : "text-emerald-600"
+                              )}>
+                                Open
+                              </button>
+                            </div>
+                          ) : (
+                            <button onClick={installWebApp} className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-colors shrink-0">
+                              Install
+                            </button>
+                          )}
                         </div>
                       </section>
                     </div>
