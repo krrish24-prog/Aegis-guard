@@ -719,8 +719,16 @@ async function startServer() {
 
       lastErrorText = await response.text();
       // 410 = model retired, 404 = model not served for this account,
-      // 403 = model blocked for this account or region. Try the fallback model.
-      const retired = response.status === 410 || response.status === 404 || response.status === 403;
+      // 403 = model blocked for this account or region, 400/413/422 = the model
+      // name or the request size was rejected. Try the fallback model instead of
+      // failing the whole scan, because the small safety model is always available.
+      const retired =
+        response.status === 410 ||
+        response.status === 404 ||
+        response.status === 403 ||
+        response.status === 400 ||
+        response.status === 413 ||
+        response.status === 422;
       const isLastModel = model === modelsToTry[modelsToTry.length - 1];
       if (!retired || isLastModel) break;
 
@@ -1020,12 +1028,9 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       writeCachedAnalysis(cacheKey, analysisPayload);
       res.json({ text: analysisPayload });
     } catch (error: any) {
-      if (error?.status === 429 || error?.status === 404 || error?.status === 503) {
-        res.status(503).json({ text: FAIL_CLOSED_ANALYSIS });
-        return;
-      }
       console.error("AI Analyze Error:", error);
-      res.status(500).json({ error: error.message });
+      // Fail closed on every error, and give the reason so the app can show it.
+      res.status(503).json({ text: FAIL_CLOSED_ANALYSIS, error: userFacingAiError(error) });
     }
   });
 

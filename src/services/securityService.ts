@@ -124,7 +124,43 @@ export class SecurityService {
       });
 
       if (!res.ok) {
-        return ANALYSIS_UNAVAILABLE;
+        // The server fails closed and sends the reason. Keep the reason, so the
+        // user can see why the scan stopped instead of a generic message.
+        let reason = "";
+        let serverText = "";
+        try {
+          const body = await res.json();
+          reason = typeof body?.error === "string" ? body.error : "";
+          serverText = typeof body?.text === "string" ? body.text : "";
+        } catch {
+          // Empty or non-JSON body: fall back to the plain unavailable result.
+        }
+
+        let verdict: any = null;
+        if (serverText) {
+          try { verdict = JSON.parse(serverText); } catch { verdict = null; }
+        }
+
+        if (verdict && typeof verdict === "object") {
+          const summary = String(verdict.summary || ANALYSIS_UNAVAILABLE.summary);
+          return {
+            isSafe: verdict.isSafe ?? false,
+            score: this.clampScore(Number(verdict.score) || 0),
+            threatType: verdict.threatType || "phishing",
+            summary: reason ? `${summary} (${reason})` : summary,
+            points: Array.isArray(verdict.points) ? verdict.points : ANALYSIS_UNAVAILABLE.points,
+            steganographyReport: verdict.steganographyReport || "N/A",
+            isAnalyzed: false,
+          };
+        }
+
+        return {
+          ...ANALYSIS_UNAVAILABLE,
+          summary: reason
+            ? `${ANALYSIS_UNAVAILABLE.summary} ${reason}`
+            : ANALYSIS_UNAVAILABLE.summary,
+          points: reason ? [reason, ...ANALYSIS_UNAVAILABLE.points] : ANALYSIS_UNAVAILABLE.points,
+        };
       }
 
       const responsePayload = await res.json();
