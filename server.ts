@@ -9,6 +9,10 @@ import rateLimit from "express-rate-limit";
 import { requireFirebaseAuth, type AuthenticatedRequest } from "./server/authMiddleware";
 import { getPushDatabase, getPushFirestore, sendPushToUsers } from "./server/pushNotifications";
 import {
+  AccountDeletionNotConfigured,
+  deleteAccountByEmail,
+} from "./server/accountDeletion";
+import {
   b2ObjectUrl,
   buildB2ObjectKey,
   createPresignedGetUrl,
@@ -260,6 +264,17 @@ async function startServer() {
   app.use("/api/storage/b2", apiLimiter);
   app.use("/api/storage/files/:fileId/download", apiLimiter);
   app.use("/api/meet/create", apiLimiter);
+
+  // Account deletion is public on purpose: a user who cannot sign in must still
+  // be able to remove the account. The limit keeps it from being abused.
+  const accountDeletionLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: "Too many deletion requests. Wait 15 minutes and try again." },
+  });
+  app.use("/api/account-deletion", accountDeletionLimiter);
   app.use("/api/push/send", apiLimiter);
   app.use("/api/security-assistant", aiLimiter);
   app.use("/api/malware-score", aiLimiter);
@@ -274,6 +289,7 @@ async function startServer() {
     // The health check is public, including when opened with a trailing slash.
     const apiPath = req.path.replace(/\/+$/, "") || "/";
     if (apiPath === "/storage/status") return next();
+    if (apiPath === "/account-deletion") return next();
     return requireFirebaseAuth(req as AuthenticatedRequest, res, next);
   });
 
@@ -1238,6 +1254,34 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
+    }
+  });
+
+  // Public account deletion. Used by /account-deletion.html for users who
+  // cannot open the app.
+  app.post("/api/account-deletion", async (req, res) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const emailLooksValid = /^[^\s@]{1,64}@[^\s@]{1,190}\.[A-Za-z]{2,}$/.test(email);
+    if (!emailLooksValid) {
+      return res.status(400).json({ error: "Enter a valid email address." });
+    }
+    try {
+      const summary = await deleteAccountByEmail(email);
+      console.log(`Account deletion finished for ${email.slice(0, 3)}***`, summary);
+      res.json({
+        ok: true,
+        accountFound: summary.deletedAccount,
+        deletedMessages: summary.deletedMessages,
+        deletedChats: summary.deletedChats,
+      });
+    } catch (error: any) {
+      if (error instanceof AccountDeletionNotConfigured) {
+        return res.status(503).json({
+          error: "Automatic deletion is not set up on the server. Please send the request by email.",
+        });
+      }
+      console.error("Account deletion error:", error);
+      res.status(500).json({ error: "Deletion failed. Please send the request by email." });
     }
   });
 

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 
 let pushAdminApp: App | null = null;
 
-function getPushAdminApp(): App {
+export function getPushAdminApp(): App {
   if (pushAdminApp) return pushAdminApp;
   const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
   if (!serviceAccountJson) throw new Error('Push notifications need FIREBASE_SERVICE_ACCOUNT_JSON on the server.');
