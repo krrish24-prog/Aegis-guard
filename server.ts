@@ -684,6 +684,8 @@ async function startServer() {
     stream?: boolean;
     maxTokens?: number;
     model?: string;
+    /** Analysis returns fixed JSON, so the model does not need to think first. */
+    disableThinking?: boolean;
   }) => {
     const aiClient = getAIClient();
     if (!aiClient || aiClient.type !== "nvidia") {
@@ -705,41 +707,69 @@ async function startServer() {
     const RETRYABLE_STATUS = new Set([502, 503, 504]);
     const MAX_ATTEMPTS = 3;
 
+    // Nemotron models keep their reasoning inside the answer budget when thinking
+    // is on. For an image or file scan that can use every token and return an empty
+    // answer, which is why photos failed. Ask for thinking off, and fall back to the
+    // plain request if a model does not accept the flag.
+    const bodyVariants = params.disableThinking ? [true, false] : [false];
+
     for (const model of modelsToTry) {
       usedModel = model;
+      let served = false;
 
-      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-        response = await fetch(aiClient.url, {
-          method: "POST",
-          headers: {
-            "Authorization": `Bearer ${aiClient.apiKey}`,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            model,
-            messages: params.messages,
-            temperature: 0.0,
-            max_tokens: params.maxTokens || DEFAULT_MAX_TOKENS,
-            stream: !!params.stream,
-          })
-        });
+      for (const sendThinkingFlag of bodyVariants) {
+        const requestBody: Record<string, unknown> = {
+          model,
+          messages: params.messages,
+          temperature: 0.0,
+          max_tokens: params.maxTokens || DEFAULT_MAX_TOKENS,
+          stream: !!params.stream,
+        };
+        if (sendThinkingFlag) {
+          requestBody.chat_template_kwargs = { enable_thinking: false };
+        }
 
-        if (response.ok) break;
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+          response = await fetch(aiClient.url, {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${aiClient.apiKey}`,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify(requestBody)
+          });
 
-        lastErrorText = await response.text();
-        if (RETRYABLE_STATUS.has(response.status) && attempt < MAX_ATTEMPTS) {
-          const waitMs = 800 * attempt;
-          console.warn(
-            `NVIDIA ${model} returned ${response.status}; retrying in ${waitMs}ms (attempt ${attempt + 1}/${MAX_ATTEMPTS}).`,
-            lastErrorText.slice(0, 200)
-          );
-          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          if (response.ok) {
+            served = true;
+            break;
+          }
+
+          lastErrorText = await response.text();
+          if (RETRYABLE_STATUS.has(response.status) && attempt < MAX_ATTEMPTS) {
+            const waitMs = 800 * attempt;
+            console.warn(
+              `NVIDIA ${model} returned ${response.status}; retrying in ${waitMs}ms (attempt ${attempt + 1}/${MAX_ATTEMPTS}).`,
+              lastErrorText.slice(0, 200)
+            );
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
+          break;
+        }
+
+        if (served) break;
+
+        // The model refused the request shape, not the model name. Try the same
+        // model again without the thinking flag before changing model.
+        const shapeRejected = response?.status === 400 || response?.status === 422;
+        if (sendThinkingFlag && shapeRejected) {
+          console.warn(`NVIDIA ${model} rejected the thinking flag (${response?.status}); retrying without it.`);
           continue;
         }
         break;
       }
 
-      if (response?.ok) break;
+      if (served) break;
 
       // 410 = model retired, 404 = model not served for this account,
       // 403 = model blocked for this account or region, 400/413/422 = the model
@@ -784,6 +814,7 @@ async function startServer() {
     stream?: boolean;
     maxTokens?: number;
     model?: string;
+    disableThinking?: boolean;
   }) => {
     const hasImage = params.messages.some(
       (message) =>
@@ -792,12 +823,30 @@ async function startServer() {
     );
 
     if (hasImage) {
-      return createNvidiaCompletion({
+      const imageTokens = Math.max(params.maxTokens || 0, 2_500);
+      const imageResponse = await createNvidiaCompletion({
         ...params,
         model: resolveNvidiaVisionModel(),
-        // Vision models can spend tokens on reasoning before returning the JSON answer.
-        maxTokens: Math.max(params.maxTokens || 0, 900),
+        maxTokens: imageTokens,
+        disableThinking: true,
       });
+      if (params.stream) return imageResponse;
+
+      // The vision model can still stop early. Give it one more try with a bigger
+      // budget, so a photo scan does not fail on a short answer.
+      const imageChoice = imageResponse?.choices?.[0];
+      const imageText =
+        typeof imageChoice?.message?.content === "string" ? imageChoice.message.content.trim() : "";
+      if (!imageText) {
+        console.warn(`Vision answer was empty; retrying with max_tokens=${imageTokens * 2}.`);
+        return createNvidiaCompletion({
+          ...params,
+          model: resolveNvidiaVisionModel(),
+          maxTokens: imageTokens * 2,
+          disableThinking: false,
+        });
+      }
+      return imageResponse;
     }
 
     const response = await createNvidiaCompletion(params);
@@ -1045,6 +1094,7 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         messages,
         maxTokens: useFastModel ? ANALYSIS_FAST_MAX_TOKENS : ANALYSIS_MAX_TOKENS,
         model: useFastModel ? SAFETY_NVIDIA_MODEL : ANALYSIS_NVIDIA_MODEL,
+        disableThinking: true,
       });
 
       const analysisPayload = extractModelJson(response);
