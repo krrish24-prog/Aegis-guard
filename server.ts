@@ -60,9 +60,10 @@ const resolveNvidiaVisionModel = (
   return RETIRED_NVIDIA_MODELS.get(normalized) || normalized || FALLBACK_NVIDIA_VISION_MODEL;
 };
 
-// Text/document analysis uses a larger model; vision requests still use the VL model.
+// Text/document analysis uses the same model family as vision, because the larger
+// 550B model is not served for every account (NVIDIA returns 404 for it).
 const ANALYSIS_NVIDIA_MODEL = resolveNvidiaModel(
-  process.env.NVIDIA_ANALYSIS_MODEL || "nvidia/nemotron-3-ultra-550b-a55b"
+  process.env.NVIDIA_ANALYSIS_MODEL || FALLBACK_NVIDIA_MODEL
 );
 
 // Current NVIDIA models reason before answering, so a small output budget produces
@@ -698,26 +699,48 @@ async function startServer() {
     let lastErrorText = "";
     let usedModel = requestedModel;
 
+    // 502/503/504 from NVIDIA are usually short outages, for example
+    // "content safety screening is temporarily unavailable". The same request
+    // normally works a moment later, so retry it before failing the scan.
+    const RETRYABLE_STATUS = new Set([502, 503, 504]);
+    const MAX_ATTEMPTS = 3;
+
     for (const model of modelsToTry) {
       usedModel = model;
-      response = await fetch(aiClient.url, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${aiClient.apiKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model,
-          messages: params.messages,
-          temperature: 0.0,
-          max_tokens: params.maxTokens || DEFAULT_MAX_TOKENS,
-          stream: !!params.stream,
-        })
-      });
 
-      if (response.ok) break;
+      for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        response = await fetch(aiClient.url, {
+          method: "POST",
+          headers: {
+            "Authorization": `Bearer ${aiClient.apiKey}`,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model,
+            messages: params.messages,
+            temperature: 0.0,
+            max_tokens: params.maxTokens || DEFAULT_MAX_TOKENS,
+            stream: !!params.stream,
+          })
+        });
 
-      lastErrorText = await response.text();
+        if (response.ok) break;
+
+        lastErrorText = await response.text();
+        if (RETRYABLE_STATUS.has(response.status) && attempt < MAX_ATTEMPTS) {
+          const waitMs = 800 * attempt;
+          console.warn(
+            `NVIDIA ${model} returned ${response.status}; retrying in ${waitMs}ms (attempt ${attempt + 1}/${MAX_ATTEMPTS}).`,
+            lastErrorText.slice(0, 200)
+          );
+          await new Promise((resolve) => setTimeout(resolve, waitMs));
+          continue;
+        }
+        break;
+      }
+
+      if (response?.ok) break;
+
       // 410 = model retired, 404 = model not served for this account,
       // 403 = model blocked for this account or region, 400/413/422 = the model
       // name or the request size was rejected. Try the fallback model instead of
@@ -1025,6 +1048,11 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       });
 
       const analysisPayload = extractModelJson(response);
+      if (!analysisPayload || analysisPayload === "{}" || !analysisPayload.includes("isSafe")) {
+        const emptyErr: any = new Error("AI returned an empty analysis");
+        emptyErr.status = 503;
+        throw emptyErr;
+      }
       writeCachedAnalysis(cacheKey, analysisPayload);
       res.json({ text: analysisPayload });
     } catch (error: any) {
