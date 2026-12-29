@@ -16,15 +16,17 @@
     .meta { color: #71717a; font-size: .95rem; }
     .notice { background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 14px; padding: 14px 16px; color: #065f46; }
     .mail { display: inline-block; margin-top: 8px; padding: 12px 20px; background: #065f46; color: #fff; border-radius: 12px; }
-    form { margin-top: 12px; padding: 20px; border: 1px solid #e4e4e7; border-radius: 14px; background: #fafafa; }
+    form, .confirm-box { margin-top: 12px; padding: 20px; border: 1px solid #e4e4e7; border-radius: 14px; background: #fafafa; }
+    .confirm-box { border-color: #fecaca; background: #fef2f2; }
     label { display: block; font-weight: 700; margin-bottom: 6px; color: #18181b; }
     input[type="email"] { width: 100%; box-sizing: border-box; padding: 12px 14px; font-size: 1rem; border: 1px solid #d4d4d8; border-radius: 10px; background: #fff; }
     button { margin-top: 14px; padding: 12px 22px; font-size: 1rem; font-weight: 700; color: #fff; background: #b91c1c; border: 0; border-radius: 12px; cursor: pointer; }
     button:disabled { background: #a1a1aa; cursor: not-allowed; }
-    #result { margin-top: 14px; font-weight: 600; min-height: 1.4em; }
-    #result.ok { color: #065f46; }
-    #result.bad { color: #b91c1c; }
+    #result, #confirm-result { margin-top: 14px; font-weight: 600; min-height: 1.4em; }
+    .ok { color: #065f46; }
+    .bad { color: #b91c1c; }
     .small { font-size: .9rem; color: #71717a; }
+    [hidden] { display: none !important; }
     footer { margin-top: 28px; text-align: center; color: #71717a; font-size: .9rem; }
   </style>
 </head>
@@ -37,7 +39,7 @@
       </a>
       <h1>Delete your account</h1>
       <p class="meta">Aegis Guard, operated by the Aegis Guard team</p>
-      <p class="notice">You can delete your account here, or inside the app. This page removes your account and your data from our servers.</p>
+      <p class="notice">To keep your account safe, we send a confirmation link to your email. We delete the account only after you open the link and confirm.</p>
 
       <h2>1. Delete the account in the app</h2>
       <ul>
@@ -47,14 +49,22 @@
         <li>Confirm. The app removes your account and signs you out.</li>
       </ul>
 
-      <h2>2. Delete the account on this page</h2>
-      <p>You do not need to sign in. Type the email address of your Aegis Guard account. We delete the account at once.</p>
+      <h2>2. Delete the account from this page</h2>
+      <p>Type the email address of your Aegis Guard account. We send a link to that address. Open the link and press confirm. We delete the account at that point.</p>
+
+      <div class="confirm-box" id="confirm-box" hidden>
+        <p><strong>Confirm your deletion request</strong></p>
+        <p class="small">You opened the link from your email. Press the button to delete the account now.</p>
+        <button id="confirm-button" type="button">Yes, delete my account</button>
+        <p id="confirm-result" role="status" aria-live="polite"></p>
+      </div>
+
       <form id="delete-form" novalidate>
         <label for="email">Your account email</label>
         <input id="email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required />
-        <button id="delete-button" type="submit">Delete my account</button>
+        <button id="delete-button" type="submit">Email me a delete link</button>
         <p id="result" role="status" aria-live="polite"></p>
-        <p class="small">This cannot be undone. Your messages, contacts, files and profile are removed.</p>
+        <p class="small">We do not delete the account when you send the form. The link in your email confirms it. This cannot be undone: your messages, contacts, files and profile are removed.</p>
       </form>
 
       <h2>3. Ask us by email</h2>
@@ -86,44 +96,76 @@
       var input = document.getElementById('email');
       var button = document.getElementById('delete-button');
       var result = document.getElementById('result');
+      var confirmBox = document.getElementById('confirm-box');
+      var confirmButton = document.getElementById('confirm-button');
+      var confirmResult = document.getElementById('confirm-result');
+      var token = new URLSearchParams(window.location.search).get('token') || '';
 
-      function show(text, kind) {
-        result.textContent = text;
-        result.className = kind || '';
+      function show(element, text, kind) {
+        element.textContent = text;
+        element.className = kind || '';
+      }
+
+      function postJson(url, body) {
+        return fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }).then(function (response) {
+          return response.json().catch(function () { return {}; }).then(function (data) {
+            return { ok: response.ok, body: data };
+          });
+        });
+      }
+
+      // The emailed link carries ?token=... . Show only the confirm step.
+      if (token) {
+        form.hidden = true;
+        confirmBox.hidden = false;
+        confirmButton.addEventListener('click', function () {
+          if (!window.confirm('Delete your account and all your data? This cannot be undone.')) return;
+          confirmButton.disabled = true;
+          show(confirmResult, 'Deleting your account...', '');
+          postJson('/api/account-deletion/confirm', { token: token })
+            .then(function (reply) {
+              if (reply.ok && reply.body.ok) {
+                show(confirmResult, 'Your account and data are deleted. You can close this page.', 'ok');
+                window.history.replaceState({}, '', '/account-deletion.html');
+                return;
+              }
+              show(confirmResult, reply.body.error || 'Deletion did not work. Please send the request by email.', 'bad');
+            })
+            .catch(function () {
+              show(confirmResult, 'No connection. Please send the request by email.', 'bad');
+            })
+            .then(function () {
+              confirmButton.disabled = false;
+            });
+        });
       }
 
       form.addEventListener('submit', function (event) {
         event.preventDefault();
         var email = input.value.trim();
         if (!email || email.indexOf('@') < 1) {
-          show('Type a valid email address.', 'bad');
+          show(result, 'Type a valid email address.', 'bad');
           return;
         }
-        if (!window.confirm('Delete the account for ' + email + '? This cannot be undone.')) return;
 
         button.disabled = true;
-        show('Deleting your account...', '');
+        show(result, 'Sending the link...', '');
 
-        fetch('/api/account-deletion', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: email })
-        })
-          .then(function (response) {
-            return response.json().catch(function () { return {}; }).then(function (body) {
-              return { ok: response.ok, status: response.status, body: body };
-            });
-          })
+        postJson('/api/account-deletion', { email: email })
           .then(function (reply) {
             if (reply.ok && reply.body.ok) {
-              show('Your account and data are deleted. You can close this page.', 'ok');
+              show(result, reply.body.message || 'If this email has an account, we sent a confirmation link. Open the link to delete the account.', 'ok');
               form.reset();
               return;
             }
-            show(reply.body.error || 'Deletion did not work. Please send the request by email.', 'bad');
+            show(result, reply.body.error || 'We could not send the link. Please send the request by email.', 'bad');
           })
           .catch(function () {
-            show('No connection. Please send the request by email.', 'bad');
+            show(result, 'No connection. Please send the request by email.', 'bad');
           })
           .then(function () {
             button.disabled = false;

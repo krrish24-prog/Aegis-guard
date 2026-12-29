@@ -9,8 +9,10 @@ import rateLimit from "express-rate-limit";
 import { requireFirebaseAuth, type AuthenticatedRequest } from "./server/authMiddleware";
 import { getPushDatabase, getPushFirestore, sendPushToUsers } from "./server/pushNotifications";
 import {
+  AccountDeletionInvalidToken,
   AccountDeletionNotConfigured,
-  deleteAccountByEmail,
+  confirmAccountDeletion,
+  requestAccountDeletion,
 } from "./server/accountDeletion";
 import {
   b2ObjectUrl,
@@ -290,6 +292,7 @@ async function startServer() {
     const apiPath = req.path.replace(/\/+$/, "") || "/";
     if (apiPath === "/storage/status") return next();
     if (apiPath === "/account-deletion") return next();
+    if (apiPath === "/account-deletion/confirm") return next();
     return requireFirebaseAuth(req as AuthenticatedRequest, res, next);
   });
 
@@ -1258,7 +1261,13 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
   });
 
   // Public account deletion. Used by /account-deletion.html for users who
-  // cannot open the app.
+  // cannot open the app. Step 1 only sends a link to the account email. Nothing
+  // is deleted here, so knowing an address is not enough to delete an account.
+  const publicBaseUrl = (req: express.Request) => {
+    const forwarded = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+    return process.env.PUBLIC_BASE_URL || `${forwarded || req.protocol}://${req.get("host")}`;
+  };
+
   app.post("/api/account-deletion", async (req, res) => {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
     const emailLooksValid = /^[^\s@]{1,64}@[^\s@]{1,190}\.[A-Za-z]{2,}$/.test(email);
@@ -1266,8 +1275,30 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       return res.status(400).json({ error: "Enter a valid email address." });
     }
     try {
-      const summary = await deleteAccountByEmail(email);
-      console.log(`Account deletion finished for ${email.slice(0, 3)}***`, summary);
+      await requestAccountDeletion(email, publicBaseUrl(req));
+      // The same reply for every address, so the page cannot reveal who has an account.
+      res.json({
+        ok: true,
+        message:
+          "If this email has an Aegis Guard account, we sent a confirmation link. Open the link to delete the account.",
+      });
+    } catch (error: any) {
+      if (error instanceof AccountDeletionNotConfigured) {
+        return res.status(503).json({
+          error: "Automatic deletion is not set up on the server. Please send the request by email.",
+        });
+      }
+      console.error("Account deletion link error:", error);
+      res.status(500).json({ error: "We could not send the link. Please send the request by email." });
+    }
+  });
+
+  // Step 2: the user opened the emailed link and pressed Confirm.
+  app.post("/api/account-deletion/confirm", async (req, res) => {
+    const token = typeof req.body?.token === "string" ? req.body.token : "";
+    try {
+      const summary = await confirmAccountDeletion(token);
+      console.log("Account deletion finished", summary);
       res.json({
         ok: true,
         accountFound: summary.deletedAccount,
@@ -1275,6 +1306,9 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         deletedChats: summary.deletedChats,
       });
     } catch (error: any) {
+      if (error instanceof AccountDeletionInvalidToken) {
+        return res.status(400).json({ error: error.message });
+      }
       if (error instanceof AccountDeletionNotConfigured) {
         return res.status(503).json({
           error: "Automatic deletion is not set up on the server. Please send the request by email.",
