@@ -129,6 +129,7 @@ import { SessionService } from './services/sessionService';
 import { KeyManagementService } from './services/keyManagementService';
 import { downloadDecryptedFile, saveBlob, base64ToBlob } from './services/fileDownloadService';
 import { shareDecryptedFile } from './services/fileShareService';
+import { assessCallScamPatterns, mergeCallVerdicts } from './services/scamPatternService';
 import { loadVaultFiles, addVaultFile, readVaultFile, deleteVaultFile, VAULT_MAX_BYTES, VaultFile } from './services/vaultService';
 import { ThreatIntelligenceService } from './services/threatIntelligenceService';
 import { decryptMessageMedia, buildFileDataInfo, isUsableFilePayload, resolveMessageFileData } from './services/messageMediaService';
@@ -522,38 +523,17 @@ const CALL_TRANSCRIPT_LANGUAGES = [
   { code: 'ar-SA', label: 'Arabic' },
 ];
 
-const assessVishingTranscript = (transcript: string): SecurityAnalysis => {
-  const text = transcript.toLowerCase();
-  const indicators = [
-    { label: 'Requests for passwords, PINs, or one-time codes', pattern: /\b(password|passcode|pin|otp|one[- ]time code|verification code|security code|cvv|social security number)\b.{0,55}\b(send|share|read|tell|give|provide|confirm|verify)\b|\b(send|share|read|tell|give|provide|confirm|verify)\b.{0,55}\b(password|passcode|pin|otp|one[- ]time code|verification code|security code|cvv|social security number)\b/ },
-    { label: 'Remote access or screen sharing request', pattern: /\b(anydesk|teamviewer|remote access|screen sharing|install this app|download this app)\b/ },
-    { label: 'Unusual payment request', pattern: /\b(gift card|wire transfer|crypto(currency)?|bitcoin|western union|moneygram)\b/ },
-    { label: 'Urgent pressure or threat', pattern: /\b(immediately|right now|within minutes|act now|urgent|account (will be|is) (frozen|locked|suspended)|arrest(ed)?|legal action)\b/ },
-    { label: 'Authority or support impersonation', pattern: /\b(bank security|fraud department|government agent|police officer|tax department|microsoft support|apple support|technical support)\b/ },
-    { label: 'Request to keep the call secret', pattern: /\b(don't tell anyone|do not tell anyone|keep this (secret|confidential)|don't hang up|do not hang up)\b/ },
-    { label: 'Asks you to open a link or website', pattern: /\b(click|open|visit|go to|type|enter)\b.{0,30}\b(link|website|site|url|page|portal)\b/ },
-    { label: 'Says a link, form or code will be sent', pattern: /\b(send|sending|sent|share|sharing)\b.{0,30}\b(link|code|form|email|message|sms|text)\b/ },
-    { label: 'Says an account, card or device has a problem', pattern: /\b(account|card|profile|device)\b.{0,25}\b(locked|suspended|compromised|hacked|blocked|flagged|under review)\b/ },
-    { label: 'Reads out a web address', pattern: /\b(www|http|dot com|dot net|dot in|slash)\b/ },
-  ];
-  const matches = indicators.filter(indicator => indicator.pattern.test(text));
-  const sensitiveRequest = matches.some(match => match.label.startsWith('Requests for'));
-  const highRisk = sensitiveRequest || matches.some(match => match.label.startsWith('Remote access') || match.label.startsWith('Unusual payment'));
-  const suspicious = highRisk || matches.length >= 2;
-  return {
-    isSafe: !suspicious,
-    score: suspicious ? Math.max(5, 45 - matches.length * 10) : matches.length ? 75 : 96,
-    threatType: suspicious ? 'vishing' : 'none',
-    summary: suspicious
-      ? 'This conversation contains common voice-phishing warning signs. Stop before sharing codes, passwords, money, or device access. Contact the organization using a number you already trust.'
-      : matches.length
-        ? 'A possible pressure tactic was heard. Verify the caller independently before taking action.'
-        : 'No common vishing phrases detected so far. A clean scan does not prove the caller is legitimate.',
-    points: matches.length ? matches.map(match => match.label) : ['No known vishing indicators detected in the current transcript.'],
-    steganographyReport: 'Not applicable to calls.',
-    isAnalyzed: true,
-  };
+// Scam pattern check for calls. The rules live in services/scamPatternService.ts.
+const assessVishingTranscript = (transcript: string): SecurityAnalysis => assessCallScamPatterns(transcript);
+
+// Real build label from /version.json. It changes at every deploy.
+const formatBuildTime = (builtAt?: string) => {
+  if (!builtAt) return '';
+  const date = new Date(builtAt);
+  if (Number.isNaN(date.getTime())) return '';
+  return format(date, 'dd MMM yyyy, HH:mm');
 };
+const shortVersion = (version: string) => (version.length > 12 ? version.slice(0, 8) : version);
 
 // --- Components ---
 
@@ -1339,7 +1319,7 @@ export default function App() {
       setCallSecurityStatus(analysis);
       if (!analysis.isSafe && !callThreatWarnedRef.current) {
         callThreatWarnedRef.current = true;
-        showToast('Vishing speech detected: verify this caller before you act');
+        showToast('Scam pattern detected: verify this caller before you act');
         const flaggedSessionId = activeCallSessionIdRef.current;
         if (flaggedSessionId) {
           void updateCallSession(flaggedSessionId, { vishingFlagged: true, securityAnalysis: analysis })
@@ -1532,6 +1512,7 @@ export default function App() {
   const [callConnectionStatus, setCallConnectionStatus] = useState<'ringing' | 'connected'>('ringing');
   const [activeCallPeerName, setActiveCallPeerName] = useState('Contact');
   const callThreatWarnedRef = useRef(false);
+  const lastCallAiCheckRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const [callSecurityStatus, setCallSecurityStatus] = useState<SecurityAnalysis | null>(null);
   const [deepfakeRisk, setDeepfakeRisk] = useState<number | null>(null);
   const [deepfakeStatus, setDeepfakeStatus] = useState<string>('Analyzing facial micro-expressions...');
@@ -2048,6 +2029,11 @@ export default function App() {
   const [isEnablingPush, setIsEnablingPush] = useState(false);
   const [installPrompt, setInstallPrompt] = useState<any>(null);
   const [isAppInstalled, setIsAppInstalled] = useState(false);
+  const [appVersion, setAppVersion] = useState<{ version: string; builtAt: string } | null>(null);
+  const loadedVersionRef = useRef('');
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  );
   const showToast = (message: string) => {
     setToast({message, show: true});
     setTimeout(() => setToast({message: '', show: false}), 3000);
@@ -2058,6 +2044,7 @@ export default function App() {
     setIsEnablingPush(true);
     try {
       await registerForPushNotifications(user.uid);
+      if (typeof Notification !== 'undefined') setNotificationPermission(Notification.permission);
       showToast('This device can now receive message and call alerts');
     } catch (error) {
       console.error('Push notification setup failed:', error);
@@ -2071,6 +2058,45 @@ export default function App() {
     if (!user || typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
     void registerForPushNotifications(user.uid).catch(error => console.warn('Could not refresh this device push registration:', error));
   }, [user?.uid]);
+
+  // Keep the Notifications tab correct when the user changes the phone permission in Settings.
+  useEffect(() => {
+    const syncPermission = () => {
+      setNotificationPermission(typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
+    };
+    syncPermission();
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, [user?.uid]);
+
+  // Read the live build from the server. Reload when a new deploy is found.
+  const refreshVersionInfo = async (notify: boolean) => {
+    try {
+      const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const payload = await res.json();
+      const nextVersion = String(payload.version || '');
+      if (!nextVersion) return;
+      setAppVersion({ version: nextVersion, builtAt: String(payload.builtAt || '') });
+      if (!loadedVersionRef.current) {
+        loadedVersionRef.current = nextVersion;
+        return;
+      }
+      if (nextVersion !== loadedVersionRef.current) {
+        loadedVersionRef.current = nextVersion;
+        showToast('New version found. Updating Aegis Guard...');
+        window.setTimeout(() => window.location.reload(), 800);
+        return;
+      }
+      if (notify) showToast('You have the latest version');
+    } catch {
+      if (notify) showToast('Could not check for updates. Check your connection.');
+    }
+  };
 
   useEffect(() => {
     const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
@@ -2114,7 +2140,7 @@ export default function App() {
 
   const installWebApp = async () => {
     if (isAppInstalled) {
-      window.open(window.location.origin, 'aegis-guard-app', 'popup,width=430,height=820');
+      // The app is already on this device. Do not open a browser window.
       return;
     }
     if (!installPrompt) {
@@ -2176,33 +2202,9 @@ export default function App() {
 
   useEffect(() => {
     if (import.meta.env.DEV) return;
-    let currentVersion = '';
-    let reloading = false;
-
-    const checkForAppUpdate = async () => {
-      try {
-        const res = await fetch(`/version.json?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const payload = await res.json();
-        const nextVersion = String(payload.version || '');
-        if (!nextVersion) return;
-        if (!currentVersion) {
-          currentVersion = nextVersion;
-          return;
-        }
-        if (nextVersion !== currentVersion && !reloading) {
-          reloading = true;
-          showToast('Updating Aegis Guard...');
-          setTimeout(() => window.location.reload(), 800);
-        }
-      } catch {
-        // Ignore transient network failures; the next poll will retry.
-      }
-    };
-
-    checkForAppUpdate();
-    const intervalId = window.setInterval(checkForAppUpdate, 30000);
-    const onFocus = () => checkForAppUpdate();
+    void refreshVersionInfo(false);
+    const intervalId = window.setInterval(() => void refreshVersionInfo(false), 30000);
+    const onFocus = () => void refreshVersionInfo(false);
     window.addEventListener('focus', onFocus);
 
     return () => {
@@ -2564,7 +2566,7 @@ export default function App() {
         setCallSecurityStatus(transcriptAnalysis);
         if (!transcriptAnalysis.isSafe && !callThreatWarnedRef.current) {
           callThreatWarnedRef.current = true;
-          showToast('Vishing speech detected: verify this caller before you act');
+          showToast('Scam pattern detected: verify this caller before you act');
           void updateCallSession(activeCallSessionId, { vishingFlagged: true, securityAnalysis: transcriptAnalysis })
             .catch(error => console.warn('Could not mark the call as vishing:', error));
         }
@@ -2588,6 +2590,37 @@ export default function App() {
       if (callSessionUnsubscribeRef.current === unsubscribe) callSessionUnsubscribeRef.current = null;
     };
   }, [activeCallSessionId]);
+
+  // AI scam-pattern check. Runs on the call transcript at most once every 10 seconds.
+  // If the server check is down or slow, the local pattern check stays in force.
+  useEffect(() => {
+    if (!activeVideoCall || !callTranscript.length) return;
+    if (profile?.callSettings?.vishingGuard === false) return;
+    const text = callTranscript.map(entry => entry.text).join(' ').slice(-4000);
+    if (text.length < 25) return;
+    const lastCheck = lastCallAiCheckRef.current;
+    if (text === lastCheck.text) return;
+    if (Date.now() - lastCheck.at < 10000) return;
+    lastCallAiCheckRef.current = { text, at: Date.now() };
+    let cancelled = false;
+    void SecurityService.analyzeCall(text)
+      .then(serverVerdict => {
+        if (cancelled || !serverVerdict || !serverVerdict.isAnalyzed) return;
+        const merged = mergeCallVerdicts(assessVishingTranscript(text), serverVerdict);
+        setCallSecurityStatus(merged);
+        if (!merged.isSafe && !callThreatWarnedRef.current) {
+          callThreatWarnedRef.current = true;
+          showToast('Scam pattern detected: verify this caller before you act');
+          const flaggedSessionId = activeCallSessionIdRef.current;
+          if (flaggedSessionId) {
+            void updateCallSession(flaggedSessionId, { vishingFlagged: true, securityAnalysis: merged })
+              .catch(error => console.warn('Could not mark the call as a scam risk:', error));
+          }
+        }
+      })
+      .catch(error => console.warn('AI call scam check failed:', error));
+    return () => { cancelled = true; };
+  }, [callTranscript, activeVideoCall, profile?.callSettings?.vishingGuard]);
 
   useEffect(() => {
     if (!user) {
@@ -3384,6 +3417,8 @@ export default function App() {
       setCallTranscript([]);
       callTranscriptRef.current = [];
       callThreatWarnedRef.current = false;
+      lastCallAiCheckRef.current = { text: '', at: 0 };
+      lastCallAiCheckRef.current = { text: '', at: 0 };
       setCallSecurityStatus(null);
       setLocalStream(stream);
       setIsCameraOn(wantsVideo && callSettings.startWithCamera && stream.getVideoTracks().length > 0);
@@ -3461,6 +3496,8 @@ export default function App() {
       setCallTranscript([]);
       callTranscriptRef.current = [];
       callThreatWarnedRef.current = false;
+      lastCallAiCheckRef.current = { text: '', at: 0 };
+      lastCallAiCheckRef.current = { text: '', at: 0 };
       setCallSecurityStatus(null);
       setLocalStream(stream);
       setIsCameraOn(callSettings.startWithCamera && stream.getVideoTracks().length > 0);
@@ -3533,6 +3570,8 @@ export default function App() {
       setCallTranscript([]);
       callTranscriptRef.current = [];
       callThreatWarnedRef.current = false;
+      lastCallAiCheckRef.current = { text: '', at: 0 };
+      lastCallAiCheckRef.current = { text: '', at: 0 };
       setCallSecurityStatus(null);
       setLocalStream(stream);
       setIsCameraOn(false);
@@ -5386,6 +5425,8 @@ export default function App() {
     setCallTranscript([]);
     callTranscriptRef.current = [];
     callThreatWarnedRef.current = false;
+    lastCallAiCheckRef.current = { text: '', at: 0 };
+      lastCallAiCheckRef.current = { text: '', at: 0 };
     setCallSecurityStatus(null);
     endingCallRef.current = false;
   };
@@ -8439,11 +8480,15 @@ export default function App() {
                           <div className="flex items-center gap-3">
                             <History className={cn("w-5 h-5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                             <div>
-                              <p className="text-sm font-bold text-zinc-900">{t.version || 'Version'} 2.4.0</p>
-                              <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>{t.upToDate || 'Your app is up to date'}</p>
+                              <p className="text-sm font-bold text-zinc-900">
+                                {t.version || 'Version'} {appVersion ? (formatBuildTime(appVersion.builtAt) || shortVersion(appVersion.version)) : '…'}
+                              </p>
+                              <p className={cn("text-[10px]", theme === 'glow' ? "text-emerald-500/50" : "text-zinc-500")}>
+                                {appVersion ? `Build ${shortVersion(appVersion.version)} · ${t.upToDate || 'up to date'}` : 'Checking for updates…'}
+                              </p>
                             </div>
                           </div>
-                          <button className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}>{t.check || 'Check'}</button>
+                          <button onClick={() => void refreshVersionInfo(true)} className={cn("text-xs font-bold hover:underline", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")}>{t.check || 'Check'}</button>
                         </div>
                       </section>
 
@@ -8466,21 +8511,13 @@ export default function App() {
                             </div>
                           </div>
                           {isAppInstalled ? (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className={cn(
-                                "flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold",
-                                theme === 'glow' ? "bg-emerald-500/15 text-emerald-400" : "bg-emerald-100 text-emerald-700"
-                              )}>
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Installed
-                              </span>
-                              <button onClick={installWebApp} className={cn(
-                                "text-xs font-bold hover:underline",
-                                theme === 'glow' ? "text-emerald-400" : "text-emerald-600"
-                              )}>
-                                Open
-                              </button>
-                            </div>
+                            <span className={cn(
+                              "flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-bold shrink-0",
+                              theme === 'glow' ? "bg-emerald-500/15 text-emerald-400" : "bg-emerald-100 text-emerald-700"
+                            )}>
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Installed
+                            </span>
                           ) : (
                             <button onClick={installWebApp} className="px-4 py-2 bg-emerald-500 text-white rounded-xl text-xs font-bold hover:bg-emerald-600 transition-colors shrink-0">
                               Install
@@ -8771,17 +8808,36 @@ export default function App() {
                             <ShieldAlert className={cn("w-5 h-5 mt-0.5", theme === 'glow' ? "text-emerald-400" : "text-emerald-600")} />
                             <div>
                               <p className="text-sm font-bold text-zinc-900">Message and call alerts</p>
-                              <p className={cn("text-xs mt-1", theme === 'glow' ? "text-emerald-500/60" : "text-zinc-500")}>Enable notifications on this phone to receive alerts while Aegis is closed.</p>
+                              <p className={cn("text-xs mt-1", theme === 'glow' ? "text-emerald-500/60" : "text-zinc-500")}>
+                                {notificationPermission === 'granted'
+                                  ? 'Notifications are on for this phone. Alerts arrive while Aegis is closed.'
+                                  : 'Enable notifications on this phone to receive alerts while Aegis is closed.'}
+                              </p>
                             </div>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => void enablePushNotifications()}
-                            disabled={isEnablingPush}
-                            className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                          >
-                            {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
-                          </button>
+                          {notificationPermission === 'granted' ? (
+                            <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm font-bold text-emerald-700">
+                              <CheckCircle2 className="h-4 w-4" />
+                              Notifications are enabled on this device
+                            </div>
+                          ) : notificationPermission === 'denied' ? (
+                            <p className="w-full rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-700">
+                              Notifications are blocked. Open your phone or browser settings, allow notifications for Aegis Guard, then return here.
+                            </p>
+                          ) : notificationPermission === 'unsupported' ? (
+                            <p className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-3 text-xs font-bold text-zinc-600">
+                              This browser does not support notifications. Open Aegis Guard in Chrome or in the Aegis Guard app.
+                            </p>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => void enablePushNotifications()}
+                              disabled={isEnablingPush}
+                              className="w-full rounded-xl bg-emerald-600 px-4 py-3 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
+                            </button>
+                          )}
                         </div>
                       </section>
                     </div>
@@ -9720,16 +9776,29 @@ export default function App() {
                         <div className={cn("space-y-4 p-4 rounded-2xl border", theme !== 'light' ? 'bg-zinc-900/50 border-zinc-500/20' : 'bg-zinc-50 border-zinc-100')}>
                           <div className="space-y-2">
                             <p className={cn("text-xs", theme === 'glow' ? "text-white/60" : "text-zinc-500")}>
-                              Enable this device to receive message and incoming call alerts when Aegis is closed.
+                              {notificationPermission === 'granted'
+                                ? 'Notifications are on for this device. Message and call alerts arrive while Aegis is closed.'
+                                : 'Enable this device to receive message and incoming call alerts when Aegis is closed.'}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => void enablePushNotifications()}
-                              disabled={isEnablingPush}
-                              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                            >
-                              {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
-                            </button>
+                            {notificationPermission === 'granted' ? (
+                              <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-700">
+                                <CheckCircle2 className="h-4 w-4" />
+                                Notifications are enabled on this device
+                              </div>
+                            ) : notificationPermission === 'denied' ? (
+                              <p className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-700">
+                                Notifications are blocked. Allow notifications for Aegis Guard in your phone or browser settings.
+                              </p>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void enablePushNotifications()}
+                                disabled={isEnablingPush}
+                                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                              >
+                                {isEnablingPush ? 'Enabling…' : 'Enable notifications on this device'}
+                              </button>
+                            )}
                           </div>
                           <div className="flex items-center justify-between">
                             <span className={cn("text-sm font-medium", theme === 'glow' ? "text-white/70" : "text-zinc-700")}>{t.tones}</span>
@@ -10448,7 +10517,7 @@ export default function App() {
                       className="px-4 py-2 bg-red-500 backdrop-blur-md border border-red-600 rounded-full flex items-center gap-2 shadow-lg shadow-red-500/40"
                     >
                       <ShieldAlert className="w-4 h-4 text-white" />
-                      <span className="text-xs font-bold text-white uppercase tracking-widest">Vishing speech detected</span>
+                      <span className="text-xs font-bold text-white uppercase tracking-widest">Scam pattern detected</span>
                     </motion.div>
                   )}
                 </div>
@@ -10546,7 +10615,7 @@ export default function App() {
                       ? "bg-red-500/20 border-red-500/40" 
                       : "bg-black/40 border-white/10"
                   )}>
-                    <h4 className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">Vishing speech check</h4>
+                    <h4 className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">Scam pattern check</h4>
                     {callSecurityStatus ? (
                       <div className="space-y-3">
                         <div className="flex items-center gap-2">
@@ -10559,7 +10628,7 @@ export default function App() {
                             "text-xs font-bold uppercase tracking-wider",
                             callSecurityStatus.isSafe ? "text-emerald-500" : "text-red-500"
                           )}>
-                            {callSecurityStatus.isSafe ? "No warning signs found" : "Possible vishing warning signs"}
+                            {callSecurityStatus.isSafe ? "No scam signs found" : "Possible scam signs found"}
                           </span>
                         </div>
                         <p className="text-[11px] text-white/70 leading-relaxed">
@@ -10601,7 +10670,7 @@ export default function App() {
                   {isCameraOn ? <Camera className="w-6 h-6" /> : <VideoOff className="w-6 h-6" />}
                 </button>}
                 <button 
-                  onClick={endVideoCall}
+                  onClick={() => void endVideoCall()}
                   className="w-16 h-16 bg-red-600 text-white rounded-full flex items-center justify-center hover:bg-red-700 transition-all shadow-xl shadow-red-600/20"
                 >
                   <XCircle className="w-8 h-8" />

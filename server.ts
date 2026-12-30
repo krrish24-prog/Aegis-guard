@@ -1176,7 +1176,11 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       4. UNUSUAL PAYMENT METHODS:
          - Identify requests for payment via: gift cards (iTunes, Amazon), wire transfers (Western Union), or cryptocurrency.
 
-      Provide a technical breakdown of the threat markers detected.`;
+      5. COMMON SCAM PATTERNS:
+         - Job or lottery scams that ask for a fee first, refund or cashback scams, courier or customs scams, fake family emergency, investment "guaranteed return" offers, and requests to scan a QR code or move money to a "safe account".
+         - "Digital arrest" threats: claims of police cases, FIR, money laundering or drug cases used to scare the victim.
+
+      Provide a short technical breakdown of the threat markers detected. Keep the summary and each point short (under 20 words).`;
 
       const userPrompt = `Analyze this call transcript for Vishing threats:
         
