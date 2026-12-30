@@ -313,7 +313,26 @@ const clampStatusHours = (hours: number): number =>
   Number.isFinite(hours) ? Math.min(168, Math.max(1, Math.round(hours))) : 24;
 
 /** Recent status documents a feed listener may read in one go. */
-const STATUS_FEED_LIMIT = 50;
+const STATUS_FEED_LIMIT = 20;
+
+/**
+ * A Firestore write can stay pending when the network is slow or the daily
+ * limit is used up. A timeout turns that silent wait into a clear message.
+ */
+const FIRESTORE_WRITE_TIMEOUT_MS = 12000;
+const withFirestoreTimeout = <T,>(promise: Promise<T>, action: string): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(
+        `${action} did not finish. The daily database limit may be reached, or the network is slow. `
+        + 'The free plan resets at about 1:30 PM India time.'
+      ));
+    }, FIRESTORE_WRITE_TIMEOUT_MS);
+    promise.then(
+      (value) => { window.clearTimeout(timer); resolve(value); },
+      (error) => { window.clearTimeout(timer); reject(error); },
+    );
+  });
 
 const formatDurationSummary = (hours: number): string => {
   const safe = clampStatusHours(hours);
@@ -1585,6 +1604,7 @@ export default function App() {
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [threadReloadToken, setThreadReloadToken] = useState(0);
   const [chatsReloadTick, setChatsReloadTick] = useState(0);
+  const [chatsLoadFailed, setChatsLoadFailed] = useState(false);
   const [userSearchQuery, setUserSearchQuery] = useState<string>('');
   const [addContactOption, setAddContactOption] = useState<'search' | 'keypad' | 'email'>('search');
   const [keypadInput, setKeypadInput] = useState('');
@@ -1593,6 +1613,7 @@ export default function App() {
   const [emailContactName, setEmailContactName] = useState('');
   const [emailContactPhone, setEmailContactPhone] = useState('');
   const [contactAddError, setContactAddError] = useState<string | null>(null);
+  const [isSavingContact, setIsSavingContact] = useState(false);
   const [searchResults, setSearchResults] = useState<UserProfile[]>([]);
   const [allContacts, setAllContacts] = useState<UserProfile[]>([]);
   const [chatResetTimestamps, setChatResetTimestamps] = useState<Record<string, Timestamp>>({});
@@ -1714,7 +1735,9 @@ export default function App() {
   const handleSaveContact = async (contact: Partial<UserProfile>): Promise<string | null> => {
     const userIdentifier = user?.uid;
     if (!userIdentifier) return null;
+    if (isSavingContact) return null;
     setContactAddError(null);
+    setIsSavingContact(true);
     try {
       // Use uid from contact data, or id, or doc ID fallback
       const targetId = (contact.uid || contact.id || '').startsWith('temp-')
@@ -1733,7 +1756,7 @@ export default function App() {
         createdAt: serverTimestamp()
       };
 
-      await setDoc(contactRef, contactData, { merge: true });
+      await withFirestoreTimeout(setDoc(contactRef, contactData, { merge: true }), 'Adding the contact');
 
       // Write reciprocal contact so the other user sees us automatically. The
       // contact already exists in the user's own list at this point, so a
@@ -1750,10 +1773,13 @@ export default function App() {
           source: 'reciprocal_auto',
         };
         try {
-          await setDoc(
-            doc(db, 'users', targetId, 'contacts', userIdentifier),
-            reciprocalData,
-            { merge: true }
+          await withFirestoreTimeout(
+            setDoc(
+              doc(db, 'users', targetId, 'contacts', userIdentifier),
+              reciprocalData,
+              { merge: true }
+            ),
+            'Saving the contact for the other person'
           );
         } catch (reciprocalError) {
           console.warn('Reciprocal contact write skipped', reciprocalError);
@@ -1766,6 +1792,8 @@ export default function App() {
       // a quota or rules rejection looked like the button did nothing.
       setContactAddError(describeFirestoreError(err));
       return null;
+    } finally {
+      setIsSavingContact(false);
     }
   };
   const [editDisplayName, setEditDisplayName] = useState('');
@@ -3754,13 +3782,14 @@ export default function App() {
       const byId = new Map<string, Chat>();
       for (const chat of [...uidChats, ...emailChats]) byId.set(chat.id, chat);
       setChats(sortChats(Array.from(byId.values())));
+      setChatsLoadFailed(false);
       setFirestoreError(null);
     };
 
-    const onError = (error: { code?: string }) => {
-      if (error.code === 'unavailable') {
-        setFirestoreError("Could not connect to the security database. Please check your internet connection.");
-      }
+    const onError = (error: { code?: string; message?: string }) => {
+      // Show the real reason, including the daily limit, instead of an empty list.
+      setChatsLoadFailed(true);
+      setFirestoreError(describeFirestoreError(error));
       handleFirestoreError(error, OperationType.LIST, 'conversations');
     };
 
@@ -3796,12 +3825,13 @@ export default function App() {
     if (!user) return;
     const retry = () => {
       if (document.visibilityState === 'hidden') return;
-      if (chats.length === 0 || firestoreError) {
-        setFirestoreError(null);
+      if (chats.length === 0 || chatsLoadFailed) {
         setChatsReloadTick(tick => tick + 1);
       }
     };
-    const intervalId = window.setInterval(retry, 15000);
+    // One minute, not seconds: each re-open costs reads, and the free plan has
+    // a daily read cap. Background retries would otherwise burn it faster.
+    const intervalId = window.setInterval(retry, 60000);
     window.addEventListener('online', retry);
     window.addEventListener('focus', retry);
     document.addEventListener('visibilitychange', retry);
@@ -3811,7 +3841,7 @@ export default function App() {
       window.removeEventListener('focus', retry);
       document.removeEventListener('visibilitychange', retry);
     };
-  }, [user, chats.length, firestoreError]);
+  }, [user, chats.length, chatsLoadFailed]);
 
   useEffect(() => {
     if (!user || chats.length === 0) return;
@@ -3980,17 +4010,6 @@ export default function App() {
           setFirestoreError("Failed to decrypt messages. Your security keys might be out of sync.");
         } else {
           setFirestoreError(null);
-        }
-
-        // Mark incoming messages as seen.
-        for (const msg of decryptedList) {
-          if (msg.senderId !== user.uid && msg.senderId !== user.email && !msg.seen) {
-            try {
-              updateDoc(doc(db, 'conversations', selectedChatId, msg.source || 'messages', msg.id), { seen: true });
-            } catch (err) {
-              console.error("Failed to mark message as seen", err);
-            }
-          }
         }
 
         for (const msg of decryptedList) {
@@ -5347,18 +5366,18 @@ export default function App() {
     try {
       // 2. Check if this chat was previously deleted (exists in Firestore but filtered from UI)
       try {
-        const chatDoc = await getDoc(doc(db, 'conversations', chatId));
+        const chatDoc = await withFirestoreTimeout(getDoc(doc(db, 'conversations', chatId)), 'Opening the chat');
         if (chatDoc.exists()) {
           const chatData = chatDoc.data();
           if (chatData.deletedFor?.includes(user.uid)) {
             // Previously deleted — set a fresh resetAt timestamp so old messages are filtered out
             console.log("conversation creation debug log: Re-adding deleted chat — setting fresh resetAt", chatId);
             // Remove user from deletedFor and set reset timestamp for fresh start
-            await updateDoc(doc(db, 'conversations', chatId), {
+            await withFirestoreTimeout(updateDoc(doc(db, 'conversations', chatId), {
               deletedFor: arrayRemove(user.uid),
               [`resetAt_${user.uid}`]: Timestamp.now(),
               updatedAt: Timestamp.now(),
-            });
+            }), 'Restoring the chat');
             // Update chatResets state so the messages listener filters old messages
             setChatResetTimestamps(prev => ({ ...prev, [chatId]: Timestamp.now() }));
             setSelectedChatId(chatId);
@@ -5384,11 +5403,12 @@ export default function App() {
         updatedAt: Timestamp.now(),
         createdAt: Timestamp.now(),
       };
-      await setDoc(chatRef, newChatData, { merge: true });
+      await withFirestoreTimeout(setDoc(chatRef, newChatData, { merge: true }), 'Creating the chat');
       setSelectedChatId(chatId);
       setShowNewChat(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'chats');
+      setContactAddError(describeFirestoreError(error));
     }
   };
 
@@ -6219,6 +6239,7 @@ export default function App() {
               <button 
                 onClick={() => {
                   setFirestoreError(null);
+                  setChatsReloadTick((value) => value + 1);
                   setThreadReloadToken((value) => value + 1);
                 }}
                 className="text-[10px] font-bold uppercase tracking-wider text-amber-900 hover:underline"
@@ -9125,6 +9146,10 @@ export default function App() {
                 </div>
               )}
 
+              {isSavingContact && (
+                <p className="mx-4 mt-3 text-xs font-medium text-zinc-500">Adding this contact...</p>
+              )}
+
               {addContactOption === 'search' && (
                 <div className="p-4">
                   <div className="relative mb-4">
@@ -9175,7 +9200,8 @@ export default function App() {
                               setContactAddError('Please enter a valid email or phone number.');
                             }
                           }}
-                          className="px-6 py-2 bg-emerald-500 text-white rounded-full text-sm font-bold hover:bg-emerald-600 transition-all"
+                          disabled={isSavingContact}
+                          className="px-6 py-2 bg-emerald-500 text-white rounded-full text-sm font-bold hover:bg-emerald-600 transition-all disabled:opacity-50"
                         >
                           Start Secure Chat
                         </button>
@@ -9190,6 +9216,7 @@ export default function App() {
                     {searchResults.map((u, i) => (
                       <button
                         key={`${u.uid}-${i}`}
+                        disabled={isSavingContact}
                         onClick={async () => {
                           const savedContactId = await handleSaveContact(u);
                           if (!savedContactId) return;
@@ -9198,7 +9225,7 @@ export default function App() {
                           setUserSearchQuery('');
                           setSearchResults([]);
                         }}
-                        className="w-full p-3 flex items-center gap-3 hover:bg-zinc-50 rounded-2xl transition-colors text-left border border-zinc-50"
+                        className="w-full p-3 flex items-center gap-3 hover:bg-zinc-50 rounded-2xl transition-colors text-left border border-zinc-50 disabled:opacity-60"
                       >
                         <div className="w-10 h-10 bg-zinc-100 rounded-xl flex items-center justify-center text-zinc-500">
                           {u.photoURL ? (
@@ -9235,7 +9262,7 @@ export default function App() {
                       className="w-full px-4 py-3 mb-4 bg-zinc-50 border border-zinc-200 rounded-2xl focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 transition-all outline-none text-center"
                     />
                     <button 
-                      disabled={!keypadInput}
+                      disabled={!keypadInput || isSavingContact}
                       onClick={async () => {
                           const newContact = {
                             uid: 'temp-' + Date.now(),
@@ -9308,7 +9335,7 @@ export default function App() {
                     />
                   </div>
                   <button 
-                    disabled={!emailInputSearch.includes('@')}
+                    disabled={!emailInputSearch.includes('@') || isSavingContact}
                     onClick={async () => {
                         const trimmedEmail = emailInputSearch.trim().toLowerCase();
                         setContactAddError(null);

@@ -130,7 +130,7 @@ export function describeFirestoreError(error: unknown): string {
   const message = err?.message || (error instanceof Error ? error.message : String(error));
 
   if (code === 'resource-exhausted' || /quota/i.test(message)) {
-    return 'Firestore daily quota reached. The free plan allows 50,000 reads and 20,000 writes per day per project and resets at midnight Pacific time. Media files are stored in Backblaze B2, so only small records count; upgrading the Firebase project to the Blaze plan removes the daily cap.';
+    return 'Firestore daily quota reached. The free plan allows 50,000 reads and 20,000 writes per day per project. It resets at midnight Pacific time (about 1:30 PM India time). Media files are stored in Backblaze B2, so only small records count; upgrading the Firebase project to the Blaze plan removes the daily cap.';
   }
   if (code === 'permission-denied') {
     return 'Firestore denied this request. Deploy the latest security rules with "firebase deploy --only firestore:rules", then try again.';

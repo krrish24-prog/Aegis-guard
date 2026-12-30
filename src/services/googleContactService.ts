@@ -34,9 +34,19 @@ export async function syncReciprocalContacts(
   email: string
 ): Promise<number> {
   const emailKey = (email || '').toLowerCase();
-  // Bounded: this runs on every login and costs three reads per user, so an
+  // The scan costs about three reads per user. Run it at most once a day on
+  // this device, so frequent logins do not burn the free plan's daily reads.
+  const cacheKey = `aegis_reciprocal_sync_${uid}`;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  if (typeof window !== 'undefined') {
+    try {
+      const lastRun = Number(window.localStorage.getItem(cacheKey) || 0);
+      if (lastRun > 0 && Date.now() - lastRun < DAY_MS) return 0;
+    } catch { /* localStorage may be blocked */ }
+  }
+  // Bounded: this runs on login and costs three reads per user, so an
   // open-ended directory scan would quietly eat the free plan's daily reads.
-  const publicSnap = await getDocs(query(collection(db, "users_public"), limit(200)));
+  const publicSnap = await getDocs(query(collection(db, "users_public"), limit(100)));
   let syncedCount = 0;
 
   for (const d of publicSnap.docs) {
@@ -66,6 +76,12 @@ export async function syncReciprocalContacts(
         syncedCount++;
       }
     }
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(cacheKey, String(Date.now()));
+    } catch { /* localStorage may be blocked */ }
   }
 
   return syncedCount;
