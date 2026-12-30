@@ -1584,6 +1584,7 @@ export default function App() {
   const [isProfileGlow, setIsProfileGlow] = useState(false);
   const [firestoreError, setFirestoreError] = useState<string | null>(null);
   const [threadReloadToken, setThreadReloadToken] = useState(0);
+  const [chatsReloadTick, setChatsReloadTick] = useState(0);
   const [userSearchQuery, setUserSearchQuery] = useState<string>('');
   const [addContactOption, setAddContactOption] = useState<'search' | 'keypad' | 'email'>('search');
   const [keypadInput, setKeypadInput] = useState('');
@@ -3786,7 +3787,31 @@ export default function App() {
     }
 
     return () => { unsubUid(); unsubEmail(); };
-  }, [user]);
+  }, [user, chatsReloadTick]);
+
+  // The chat list can go empty after the phone sleeps, the network drops, or a
+  // listen fails. Re-open the listen when the app comes back to the screen or
+  // the network returns, so the list does not stay hidden until a full reload.
+  useEffect(() => {
+    if (!user) return;
+    const retry = () => {
+      if (document.visibilityState === 'hidden') return;
+      if (chats.length === 0 || firestoreError) {
+        setFirestoreError(null);
+        setChatsReloadTick(tick => tick + 1);
+      }
+    };
+    const intervalId = window.setInterval(retry, 15000);
+    window.addEventListener('online', retry);
+    window.addEventListener('focus', retry);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', retry);
+      window.removeEventListener('focus', retry);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  }, [user, chats.length, firestoreError]);
 
   useEffect(() => {
     if (!user || chats.length === 0) return;
@@ -9747,14 +9772,26 @@ export default function App() {
                           </button>
                           <button 
                             onClick={async () => {
+                                const sure = window.confirm(
+                                  'Delete ALL chats permanently? This removes every chat and its messages for you and for the other people. This cannot be undone.'
+                                );
+                                if (!sure) return;
+                                const typed = window.prompt('Type DELETE to confirm. This cannot be undone.');
+                                if ((typed || '').trim().toUpperCase() !== 'DELETE') {
+                                  showToast('Clear all chats cancelled');
+                                  return;
+                                }
                                 try {
                                   const q = query(collection(db, 'conversations'), where('participants', 'array-contains', user.uid));
                                   const snapshot = await getDocs(q);
                                   const deletePromises = snapshot.docs.map(doc => deleteDoc(doc.ref));
                                   await Promise.all(deletePromises);
-                                  console.log("All chats cleared successfully.");
+                                  setChats([]);
+                                  setSelectedChatId(null);
+                                  showToast('All chats cleared');
                                 } catch (error) {
                                   console.error("Failed to clear chats", error);
+                                  showToast('Could not clear chats');
                                 }
                             }}
                             className="w-full flex items-center justify-between text-sm font-medium text-red-600 hover:bg-red-50 p-2 rounded-xl transition-all"

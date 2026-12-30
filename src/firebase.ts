@@ -22,7 +22,8 @@ import {
   Timestamp,
   updateDoc,
   getDocFromServer,
-  initializeFirestore
+  initializeFirestore,
+  enableIndexedDbPersistence
 } from 'firebase/firestore';
 import firebaseConfigRaw from '../firebase-applet-config.json';
 
@@ -46,9 +47,20 @@ export { app };
 export const auth = getAuth(app);
 
 // Use the existing AI Studio Firestore database so free-tier projects do not need to create `(default)`.
+// Auto-detect keeps the normal stream open and only falls back to long polling
+// when the network needs it. Forced long polling can stall after the phone
+// sleeps, which left the chat list empty until a full reload.
 export const db = initializeFirestore(app, {
-  experimentalForceLongPolling: true,
+  experimentalAutoDetectLongPolling: true,
 }, firebaseConfig.firestoreDatabaseId || undefined);
+
+// Keep a copy of the data on the device, so the chat list still shows its last
+// state while the network is slow or the tab wakes from sleep.
+if (typeof window !== 'undefined') {
+  enableIndexedDbPersistence(db).catch((error) => {
+    console.warn('Local Firestore cache is not active:', error?.code || error);
+  });
+}
 
 // Realtime Database is optional until its instance URL is configured in the
 // Firebase console and supplied as VITE_FIREBASE_DATABASE_URL.
