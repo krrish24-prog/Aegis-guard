@@ -890,7 +890,7 @@ export default function App() {
 
     const timer = setTimeout(() => {
       setShowSplash(false);
-    }, 2500);
+    }, 900);
     return () => clearTimeout(timer);
   }, []);
 

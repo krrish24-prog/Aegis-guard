@@ -1552,21 +1552,22 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(process.cwd(), "dist");
+    // Hashed files never change, so the phone can keep them. HTML, the service
+    // worker and version.json must be checked again on each open so new builds arrive.
     app.use(express.static(distPath, {
       setHeaders: (res, filePath) => {
-        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-        res.setHeader('Pragma', 'no-cache');
-        res.setHeader('Expires', '0');
-        if (filePath.endsWith('.html') || filePath.endsWith('sw.js')) {
-          res.setHeader('Clear-Site-Data', '"cache"');
+        const name = path.basename(filePath);
+        if (/[\\/]assets[\\/]/.test(filePath)) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (name === 'index.html' || name === 'sw.js' || name === 'manifest.webmanifest' || name === 'version.json') {
+          res.setHeader('Cache-Control', 'no-cache');
+        } else {
+          res.setHeader('Cache-Control', 'public, max-age=86400');
         }
       }
     }));
     app.get('*', (req, res) => {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-      res.setHeader('Clear-Site-Data', '"cache"');
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
