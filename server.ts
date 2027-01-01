@@ -16,10 +16,16 @@ import {
 } from "./server/accountDeletion";
 import {
   createDeviceLinkCode,
+  DeviceNotAllowed,
   getDeviceLinkStatus,
+  getRequestIp,
   LinkInvalidCode,
   LinkNotConfigured,
+  listUserDevices,
   redeemDeviceLinkCode,
+  revokeUserDevice,
+  saveDeviceForUser,
+  verifyUserDevice,
 } from "./server/linkDevice";
 import {
   b2ObjectUrl,
@@ -1584,9 +1590,93 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
     res.json({ ip: ip.replace(/^::ffff:/, "") });
   });
 
+  // Saves or updates the device that is using the app now.
+  app.post("/api/link/device", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      const result = await saveDeviceForUser({
+        uid: firebaseUser.uid,
+        deviceId: req.body?.deviceId,
+        name: req.body?.name,
+        browser: req.body?.browser,
+        platform: req.body?.platform,
+        ip: getRequestIp(req),
+      });
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      if (error instanceof LinkNotConfigured) {
+        return res.status(503).json({ error: "Device list is not set up on the server yet." });
+      }
+      if (error instanceof DeviceNotAllowed) return res.status(403).json({ error: error.message });
+      console.error("Device save error:", error);
+      res.status(500).json({ error: "Could not save this device. Please try again." });
+    }
+  });
+
+  app.get("/api/link/devices", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      const devices = await listUserDevices(firebaseUser.uid);
+      res.setHeader("Cache-Control", "no-store");
+      res.json({ ok: true, devices });
+    } catch (error: any) {
+      if (error instanceof LinkNotConfigured) {
+        return res.status(503).json({ error: "Device list is not set up on the server yet." });
+      }
+      console.error("Device list error:", error);
+      res.status(500).json({ error: "Could not load your devices. Please try again." });
+    }
+  });
+
+  app.post("/api/link/device/revoke", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      await revokeUserDevice(firebaseUser.uid, req.body?.deviceId);
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof LinkNotConfigured) {
+        return res.status(503).json({ error: "Device list is not set up on the server yet." });
+      }
+      if (error instanceof DeviceNotAllowed) return res.status(403).json({ error: error.message });
+      console.error("Device revoke error:", error);
+      res.status(500).json({ error: "Could not sign out this device. Please try again." });
+    }
+  });
+
+  app.post("/api/link/device/verify", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      await verifyUserDevice(firebaseUser.uid, req.body?.deviceId);
+      res.json({ ok: true });
+    } catch (error: any) {
+      if (error instanceof DeviceNotAllowed) return res.status(403).json({ error: error.message });
+      console.error("Device verify error:", error);
+      res.status(500).json({ error: "Could not verify this device. Please try again." });
+    }
+  });
+
   app.post("/api/link/redeem", async (req, res) => {
     try {
       const result = await redeemDeviceLinkCode(req.body?.code, req.body?.deviceName);
+      // Add the new phone to the device list of this account at once.
+      const deviceId = req.body?.deviceId;
+      if (deviceId) {
+        const ua = typeof req.body?.userAgent === "string" ? req.body.userAgent : "";
+        const browser = /Android/i.test(ua) ? "Chrome" : /iPhone|iPad/i.test(ua) ? "Safari" : "Browser";
+        await saveDeviceForUser({
+          uid: result.uid,
+          deviceId,
+          name: req.body?.deviceName,
+          browser,
+          platform: /Android/i.test(ua) ? "Android" : /iPhone|iPad/i.test(ua) ? "iOS" : "Web",
+          ip: getRequestIp(req),
+          linkedVia: "qr",
+        }).catch((error) => console.warn("Device save after link failed:", error));
+      }
       console.log("Device link redeemed");
       res.json({ ok: true, token: result.token });
     } catch (error: any) {

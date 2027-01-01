@@ -2361,10 +2361,11 @@ export default function App() {
       try {
         const ua = navigator.userAgent;
         const deviceName = /Android/i.test(ua) ? 'Android phone' : /iPhone|iPad/i.test(ua) ? 'iPhone' : 'Web browser';
+        const deviceId = DeviceService.getOrCreateDeviceId();
         const response = await fetch('/api/link/redeem', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, deviceName }),
+          body: JSON.stringify({ code, deviceName, deviceId, userAgent: ua }),
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok || !data.token) throw new Error(data.error || 'Could not link this device.');

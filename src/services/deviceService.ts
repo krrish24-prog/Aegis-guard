@@ -1,10 +1,5 @@
-import { db } from '../firebase';
-import {
-  collection, doc, setDoc, getDocs, query, where,
-  updateDoc, deleteDoc, serverTimestamp, onSnapshot, Timestamp
-} from 'firebase/firestore';
+import { auth } from '../firebase';
 import type { LinkedDevice } from '../types';
-import { AuditLogService } from './auditLogService';
 
 function getBrowserInfo(): { name: string; platform: string } {
   const ua = navigator.userAgent;
@@ -25,35 +20,28 @@ function getDeviceLabel(browser: string, platform: string): string {
   return `${browser} (${platform})`;
 }
 
-// Asks the server for this device's public IP address. Returns '' on failure.
-async function fetchClientIp(): Promise<string> {
-  try {
-    const cached = sessionStorage.getItem('aegis_device_ip');
-    if (cached) return cached;
-    const response = await fetch('/api/link/ip', { cache: 'no-store' });
-    if (!response.ok) return '';
-    const data = await response.json().catch(() => ({}));
-    const ip = typeof data.ip === 'string' ? data.ip : '';
-    if (ip) sessionStorage.setItem('aegis_device_ip', ip);
-    return ip;
-  } catch {
-    return '';
-  }
+async function getIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Please sign in first.');
+  return user.getIdToken();
 }
 
-async function generateFingerprint(): Promise<string> {
-  const data = [
-    navigator.userAgent,
-    navigator.language,
-    screen.width,
-    screen.height,
-    screen.colorDepth,
-    new Date().getTimezoneOffset(),
-  ].join('|');
-  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(data));
-  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 32);
+async function deviceApi(path: string, init: RequestInit = {}) {
+  const response = await fetch(`/api/link${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${await getIdToken()}`,
+      ...(init.headers || {}),
+    },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'Device request failed.');
+  return data;
 }
 
+// Devices are saved and read through the server. This works even when the
+// browser or phone cannot write to the database itself.
 export class DeviceService {
   private static DEVICE_KEY = 'aegis_current_device_id';
 
@@ -61,90 +49,104 @@ export class DeviceService {
     return localStorage.getItem(this.DEVICE_KEY);
   }
 
-  static async registerCurrentDevice(userId: string, publicKey: string): Promise<LinkedDevice> {
-    const fingerprint = await generateFingerprint();
-    const existingId = this.getCurrentDeviceId();
-    const { name: browser, platform } = getBrowserInfo();
-    const deviceName = getDeviceLabel(browser, platform);
-    const ip = await fetchClientIp();
-
-    if (existingId) {
-      const existingRef = doc(db, 'devices', existingId);
-      await updateDoc(existingRef, {
-        lastActive: serverTimestamp(),
-        isActive: true,
-        publicKey,
-        name: deviceName,
-        ...(ip ? { ip } : {}),
-      }).catch(() => null);
-      const snap = await getDocs(query(collection(db, 'devices'), where('id', '==', existingId)));
-      if (!snap.empty) {
-        return { id: existingId, ...snap.docs[0].data() } as LinkedDevice;
-      }
+  static getOrCreateDeviceId(): string {
+    let id = this.getCurrentDeviceId();
+    if (!id) {
+      const raw = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+      id = raw.replace(/[^a-zA-Z0-9]/g, '').slice(0, 24) || `dev${Date.now()}`;
+      localStorage.setItem(this.DEVICE_KEY, id);
     }
+    return id;
+  }
 
-    const deviceRef = doc(collection(db, 'devices'));
-    const device: Omit<LinkedDevice, 'id'> & { id: string } = {
-      id: deviceRef.id,
+  static async registerCurrentDevice(userId: string, publicKey: string): Promise<LinkedDevice> {
+    const { name: browser, platform } = getBrowserInfo();
+    const name = getDeviceLabel(browser, platform);
+    const deviceId = this.getOrCreateDeviceId();
+
+    await deviceApi('/device', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId, name, browser, platform, publicKey }),
+    });
+
+    const now = new Date().toISOString();
+    return {
+      id: deviceId,
       userId,
-      name: deviceName,
+      name,
       platform,
       browser,
-      fingerprint,
+      fingerprint: '',
       publicKey,
       verified: false,
-      lastActive: Timestamp.now(),
-      ...(ip ? { ip } : {}),
+      lastActive: now,
       isActive: true,
-      createdAt: Timestamp.now(),
-    };
-
-    await setDoc(deviceRef, device);
-    localStorage.setItem(this.DEVICE_KEY, deviceRef.id);
-
-    await AuditLogService.log(userId, 'device_linked', `Device linked: ${deviceName}`, {
-      severity: 'info',
-      deviceId: deviceRef.id,
-      metadata: { fingerprint, platform, browser },
-    });
-
-    return device as LinkedDevice;
+      createdAt: now,
+    } as unknown as LinkedDevice;
   }
 
-  static async verifyDevice(userId: string, deviceId: string): Promise<void> {
-    await updateDoc(doc(db, 'devices', deviceId), {
-      verified: true,
-      verifiedAt: serverTimestamp(),
-    });
-    await AuditLogService.log(userId, 'device_verified', `Device verified: ${deviceId}`, {
-      severity: 'info',
-      deviceId,
+  static async verifyDevice(_userId: string, deviceId: string): Promise<void> {
+    await deviceApi('/device/verify', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId }),
     });
   }
 
-  static async revokeDevice(userId: string, deviceId: string): Promise<void> {
-    await updateDoc(doc(db, 'devices', deviceId), {
-      isActive: false,
-      verified: false,
+  static async revokeDevice(_userId: string, deviceId: string): Promise<void> {
+    await deviceApi('/device/revoke', {
+      method: 'POST',
+      body: JSON.stringify({ deviceId }),
     });
     if (this.getCurrentDeviceId() === deviceId) {
       localStorage.removeItem(this.DEVICE_KEY);
     }
-    await AuditLogService.log(userId, 'device_revoked', `Device revoked: ${deviceId}`, {
-      severity: 'warning',
-      deviceId,
-    });
   }
 
+  static async listUserDevices(): Promise<LinkedDevice[]> {
+    const data = await deviceApi('/devices');
+    const devices = Array.isArray(data.devices) ? data.devices : [];
+    return devices.map((device: any) => ({
+      id: String(device.id || ''),
+      userId: auth.currentUser?.uid || '',
+      name: String(device.name || 'Unknown device'),
+      browser: String(device.browser || ''),
+      platform: String(device.platform || ''),
+      ip: String(device.ip || ''),
+      fingerprint: '',
+      publicKey: '',
+      verified: device.verified === true,
+      isActive: device.isActive !== false,
+      lastActive: device.lastActive,
+      createdAt: device.lastActive,
+    })) as unknown as LinkedDevice[];
+  }
+
+  /**
+   * Loads the device list and loads it again every few seconds while the page
+   * is visible. Returns a function that stops the updates.
+   */
   static subscribeToUserDevices(
-    userId: string,
+    _userId: string,
     callback: (devices: LinkedDevice[]) => void
   ): () => void {
-    const q = query(collection(db, 'devices'), where('userId', '==', userId));
-    return onSnapshot(q, (snap) => {
-      const devices = snap.docs.map((d) => ({ id: d.id, ...d.data() } as LinkedDevice));
-      devices.sort((a, b) => (b.lastActive?.toMillis?.() ?? 0) - (a.lastActive?.toMillis?.() ?? 0));
-      callback(devices);
-    });
+    let stopped = false;
+    const load = async () => {
+      try {
+        const devices = await this.listUserDevices();
+        if (!stopped) callback(devices);
+      } catch (error) {
+        if (import.meta.env.DEV) console.warn('Could not load devices:', error);
+      }
+    };
+    void load();
+    const timer = window.setInterval(() => {
+      if (!stopped && document.visibilityState === 'visible') void load();
+    }, 4000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
   }
 }

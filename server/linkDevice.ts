@@ -1,5 +1,6 @@
 import { createHash, randomInt } from 'node:crypto';
 import { getAuth } from 'firebase-admin/auth';
+import { FieldValue } from 'firebase-admin/firestore';
 import { getPushAdminApp, getPushFirestore } from './pushNotifications';
 
 // One-time codes that let a signed-in device add another device (for example
@@ -122,4 +123,125 @@ export async function redeemDeviceLinkCode(rawCode: unknown, deviceName: unknown
 
   const token = await getAuth(getPushAdminApp()).createCustomToken(uid);
   return { token, uid };
+}
+
+// ─── Device list (server side) ──────────────────────────────────────
+// The server stores and reads devices for the account. This works even when
+// the app cannot write to the database from the phone or browser.
+
+const DEVICES = 'devices';
+
+const cleanIp = (value: unknown) =>
+  String(value || '').split(',')[0].trim().replace(/^::ffff:/, '').slice(0, 60);
+
+/** IP address of the caller, also correct behind a proxy such as Render. */
+export function getRequestIp(req: any): string {
+  const forwarded = String(req.headers?.['x-forwarded-for'] || '').split(',')[0].trim();
+  return cleanIp(forwarded || req.ip || req.socket?.remoteAddress || '');
+}
+
+const cleanDeviceId = (value: unknown) =>
+  String(value || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+
+type DeviceInput = {
+  uid: string;
+  deviceId: unknown;
+  name?: unknown;
+  browser?: unknown;
+  platform?: unknown;
+  ip?: string;
+  linkedVia?: string;
+};
+
+export class DeviceNotAllowed extends Error {
+  constructor() {
+    super('You can only change your own devices.');
+    this.name = 'DeviceNotAllowed';
+  }
+}
+
+/** Adds or updates one device for the signed-in account. */
+export async function saveDeviceForUser(input: DeviceInput) {
+  if (!isDeviceLinkConfigured()) throw new LinkNotConfigured();
+  const id = cleanDeviceId(input.deviceId);
+  if (!id) throw new Error('Device id is missing.');
+
+  const ref = getPushFirestore().doc(`${DEVICES}/${id}`);
+  const snapshot = await ref.get();
+  const existing = (snapshot.exists ? snapshot.data() : {}) as { userId?: string };
+  if (existing.userId && existing.userId !== input.uid) throw new DeviceNotAllowed();
+
+  const data: Record<string, unknown> = {
+    userId: input.uid,
+    lastActive: FieldValue.serverTimestamp(),
+    isActive: true,
+  };
+  const name = String(input.name || '').trim().slice(0, 80);
+  const browser = String(input.browser || '').trim().slice(0, 40);
+  const platform = String(input.platform || '').trim().slice(0, 40);
+  if (name) data.name = name;
+  if (browser) data.browser = browser;
+  if (platform) data.platform = platform;
+  if (input.ip) data.ip = input.ip;
+  if (input.linkedVia) data.linkedVia = input.linkedVia;
+  if (!snapshot.exists) {
+    data.createdAt = FieldValue.serverTimestamp();
+    data.verified = false;
+  }
+  await ref.set(data, { merge: true });
+  return { id };
+}
+
+/** Lists the active devices of the account, newest first. */
+export async function listUserDevices(uid: string) {
+  if (!isDeviceLinkConfigured()) throw new LinkNotConfigured();
+  const snapshot = await getPushFirestore().collection(DEVICES).where('userId', '==', uid).get();
+  const toIso = (value: any) => {
+    const date = typeof value?.toDate === 'function' ? value.toDate() : value ? new Date(value) : new Date();
+    return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+  };
+  return snapshot.docs
+    .map(doc => {
+      const data = doc.data() as Record<string, any>;
+      return {
+        id: doc.id,
+        name: String(data.name || 'Unknown device'),
+        browser: String(data.browser || ''),
+        platform: String(data.platform || ''),
+        ip: String(data.ip || ''),
+        verified: data.verified === true,
+        isActive: data.isActive !== false,
+        lastActive: toIso(data.lastActive),
+      };
+    })
+    .filter(device => device.isActive)
+    .sort((a, b) => (a.lastActive < b.lastActive ? 1 : -1));
+}
+
+/** Marks one of the account's devices as signed out. */
+export async function revokeUserDevice(uid: string, rawDeviceId: unknown) {
+  if (!isDeviceLinkConfigured()) throw new LinkNotConfigured();
+  const id = cleanDeviceId(rawDeviceId);
+  if (!id) throw new Error('Device id is missing.');
+  const ref = getPushFirestore().doc(`${DEVICES}/${id}`);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) return { ok: true };
+  const data = snapshot.data() as { userId?: string };
+  if (data.userId && data.userId !== uid) throw new DeviceNotAllowed();
+  await ref.set({ isActive: false, verified: false }, { merge: true });
+  return { ok: true };
+}
+
+/** Marks one of the account's devices as verified. */
+export async function verifyUserDevice(uid: string, rawDeviceId: unknown) {
+  if (!isDeviceLinkConfigured()) throw new LinkNotConfigured();
+  const id = cleanDeviceId(rawDeviceId);
+  if (!id) throw new Error('Device id is missing.');
+  const ref = getPushFirestore().doc(`${DEVICES}/${id}`);
+  const snapshot = await ref.get();
+  if (!snapshot.exists) return { ok: true };
+  const data = snapshot.data() as { userId?: string };
+  if (data.userId && data.userId !== uid) throw new DeviceNotAllowed();
+  await ref.set({ verified: true }, { merge: true });
+  return { ok: true };
 }
