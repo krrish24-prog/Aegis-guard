@@ -327,6 +327,8 @@ async function startServer() {
     if (apiPath === "/account-deletion/confirm") return next();
     // The phone is not signed in yet when it redeems a QR link code.
     if (apiPath === "/link/redeem") return next();
+    // A device asks for its own IP address before it signs in.
+    if (apiPath === "/link/ip") return next();
     return requireFirebaseAuth(req as AuthenticatedRequest, res, next);
   });
 
@@ -1572,6 +1574,14 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       console.error("Device link status error:", error);
       res.status(500).json({ error: "Could not check the QR code." });
     }
+  });
+
+  // Returns the IP address of the caller, so the device list can show it.
+  app.get("/api/link/ip", (req, res) => {
+    const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+    const ip = forwarded || req.ip || req.socket.remoteAddress || "";
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ ip: ip.replace(/^::ffff:/, "") });
   });
 
   app.post("/api/link/redeem", async (req, res) => {

@@ -2396,8 +2396,8 @@ export default function App() {
           .map(device => ({
             id: device.id,
             name: device.name || 'Unknown device',
-            ip: device.browser || device.platform || 'Web',
-            location: device.platform || 'Device',
+            ip: device.ip || 'Not recorded yet',
+            location: [device.browser, device.platform].filter(Boolean).join(' / ') || 'Device',
             lastActive: toIso(device.lastActive),
             isActive: device.id === currentId,
           }))
@@ -2459,10 +2459,13 @@ export default function App() {
 
   const handleRevokeLinkedDevice = async (deviceId: string) => {
     if (!user) return;
+    const isCurrentDevice = DeviceService.getCurrentDeviceId() === deviceId;
     try {
       await DeviceService.revokeDevice(user.uid, deviceId);
-      if (DeviceService.getCurrentDeviceId() === deviceId) {
+      if (isCurrentDevice) {
+        // Sign out this device, so another account can sign in and load its chats.
         showToast('This device was signed out.');
+        await handleLogout();
       }
     } catch (error) {
       console.error('Could not sign out device', error);
@@ -8950,19 +8953,19 @@ export default function App() {
                                    <div>
                                        <div className="flex items-center gap-2">
                                            <h4 className="text-sm font-bold text-zinc-900">{device.name}</h4>
-                                           {device.isActive && <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 text-[9px] font-bold uppercase tracking-wider">Active</span>}
+                                           {device.isActive && <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-600 text-[9px] font-bold uppercase tracking-wider">This device</span>}
                                        </div>
                                        <p className="text-xs text-zinc-500 flex items-center gap-2 mt-1">
-                                           <span>{device.ip}</span> • <span>{device.location}</span>
+                                           <span>IP: {device.ip}</span> • <span>{device.location}</span>
                                        </p>
                                        <p className="text-xs text-zinc-500 mt-0.5">Last active: {format(new Date(device.lastActive), 'MMM dd, yyyy HH:mm')}</p>
                                    </div>
                                 </div>
                                 <button 
                                    onClick={() => void handleRevokeLinkedDevice(device.id)}
-                                   className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
+                                   className="px-3 py-1.5 text-xs font-bold text-red-500 hover:text-red-700 bg-red-50 rounded-lg border border-red-100 transition-colors"
                                 >
-                                   <Trash2 className="w-4 h-4" />
+                                   {device.isActive ? 'Log out' : 'Remove'}
                                 </button>
                               </div>
                           ))}
@@ -9875,12 +9878,13 @@ export default function App() {
                                    <div>
                                        <div className="flex items-center gap-2">
                                            <h4 className={cn("text-xs font-bold uppercase", theme !== 'light' ? 'text-white' : 'text-zinc-900')}>{device.name}</h4>
-                                           {device.isActive && <span className="text-emerald-500 text-[10px] uppercase font-bold">Active</span>}
+                                           {device.isActive && <span className="text-emerald-500 text-[10px] uppercase font-bold">This device</span>}
                                        </div>
-                                       <p className="text-[10px] text-zinc-500">{device.ip} • {device.location}</p>
+                                       <p className="text-[10px] text-zinc-500">IP: {device.ip} • {device.location}</p>
+                                       <p className="text-[10px] text-zinc-500">Last active: {format(new Date(device.lastActive), 'MMM dd, yyyy HH:mm')}</p>
                                    </div>
                                 </div>
-                                <button onClick={() => void handleRevokeLinkedDevice(device.id)} className="text-[10px] font-bold text-red-500 hover:text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">Log out</button>
+                                <button onClick={() => void handleRevokeLinkedDevice(device.id)} className="text-[10px] font-bold text-red-500 hover:text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">{device.isActive ? 'Log out' : 'Remove'}</button>
                               </div>
                           ))}
                         </div>

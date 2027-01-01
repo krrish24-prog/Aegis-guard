@@ -17,6 +17,30 @@ function getBrowserInfo(): { name: string; platform: string } {
   return { name: browser, platform };
 }
 
+function getDeviceLabel(browser: string, platform: string): string {
+  const ua = navigator.userAgent;
+  if (/Android/i.test(ua)) return 'Android phone';
+  if (/iPhone/i.test(ua)) return 'iPhone';
+  if (/iPad/i.test(ua)) return 'iPad';
+  return `${browser} (${platform})`;
+}
+
+// Asks the server for this device's public IP address. Returns '' on failure.
+async function fetchClientIp(): Promise<string> {
+  try {
+    const cached = sessionStorage.getItem('aegis_device_ip');
+    if (cached) return cached;
+    const response = await fetch('/api/link/ip', { cache: 'no-store' });
+    if (!response.ok) return '';
+    const data = await response.json().catch(() => ({}));
+    const ip = typeof data.ip === 'string' ? data.ip : '';
+    if (ip) sessionStorage.setItem('aegis_device_ip', ip);
+    return ip;
+  } catch {
+    return '';
+  }
+}
+
 async function generateFingerprint(): Promise<string> {
   const data = [
     navigator.userAgent,
@@ -41,7 +65,8 @@ export class DeviceService {
     const fingerprint = await generateFingerprint();
     const existingId = this.getCurrentDeviceId();
     const { name: browser, platform } = getBrowserInfo();
-    const deviceName = `${browser} (${platform})`;
+    const deviceName = getDeviceLabel(browser, platform);
+    const ip = await fetchClientIp();
 
     if (existingId) {
       const existingRef = doc(db, 'devices', existingId);
@@ -49,6 +74,8 @@ export class DeviceService {
         lastActive: serverTimestamp(),
         isActive: true,
         publicKey,
+        name: deviceName,
+        ...(ip ? { ip } : {}),
       }).catch(() => null);
       const snap = await getDocs(query(collection(db, 'devices'), where('id', '==', existingId)));
       if (!snap.empty) {
@@ -67,6 +94,7 @@ export class DeviceService {
       publicKey,
       verified: false,
       lastActive: Timestamp.now(),
+      ...(ip ? { ip } : {}),
       isActive: true,
       createdAt: Timestamp.now(),
     };
