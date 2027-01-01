@@ -220,6 +220,14 @@ const FAIL_CLOSED_GROUP = JSON.stringify({
   threatMarkers: ["Service Error"],
 });
 
+// A video check that cannot run does not raise a false alarm. Local video checks stay active.
+const FAIL_CLOSED_VIDEO = JSON.stringify({
+  risk: 0,
+  verdict: "unavailable",
+  summary: "AI video check is unavailable. Local video checks still run.",
+  points: ["AI video check could not complete"],
+});
+
 const userFacingAiError = (error: any) => {
   if (error?.status === 410) {
     return "The previous AI model expired. Aegis Guard now uses the current model; please try again in a moment.";
@@ -299,6 +307,7 @@ async function startServer() {
   app.use("/api/analyze", aiLimiter);
   app.use("/api/analyze-call", aiLimiter);
   app.use("/api/analyze-group", aiLimiter);
+  app.use("/api/analyze-video", aiLimiter);
   app.use("/api/threat-explain", aiLimiter);
 
   app.use(express.json({ limit: "70mb" }));
@@ -1268,6 +1277,84 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
         }
         console.error("AI Group Analyze Error:", error);
         res.status(500).json({ error: error.message });
+    }
+  });
+
+  // API wrapper for Video Deepfake Check (frames from the remote video of a call)
+  app.post("/api/analyze-video", async (req, res) => {
+    try {
+      const { frames, local } = req.body || {};
+      const aiClient = getAIClient();
+      if (!aiClient) {
+        return aiUnavailableResponse(res, FAIL_CLOSED_VIDEO);
+      }
+      const safeFrames = Array.isArray(frames)
+        ? frames
+            .filter((frame: unknown): frame is string =>
+              typeof frame === "string" && frame.startsWith("data:image/") && frame.length <= 1_500_000
+            )
+            .slice(0, 3)
+        : [];
+      if (!safeFrames.length) {
+        return res.status(400).json({ error: "At least one video frame image is required." });
+      }
+      const localNote = local && typeof local === "object"
+        ? `Device motion check: frozen=${Boolean(local.frozen)}, repeatedFrames=${Boolean(local.repeatedFrames)}.`
+        : "";
+
+      const systemPrompt = `You help spot deepfake and face-swap signs in frames taken from a live video call.
+      Look only for visible signs: a face edge line or halo around the jaw, forehead or hair; colour or lighting mismatch between face and neck; blur or smoothing on the face while the background is sharp; warped glasses rim or teeth; strange eye shape or gaze; a warped background near the head; hands with wrong finger shapes.
+      Rules:
+      - One or two frames CANNOT confirm a deepfake. Use risk 0-30 when no sign is visible, 31-69 when something looks odd but is not clear (low light, low resolution, motion blur, camera filters and beauty mode can cause this), and 70-100 only when clear manipulation signs are visible.
+      - If no face is visible, set verdict "no_face" and risk 0.
+      - Keep the summary and each point short (under 20 words).`;
+
+      const userContent: MessageContent = [
+        {
+          type: "text",
+          text: `Check these ${safeFrames.length} frame(s) from the other person's video. ${localNote}\nRespond as JSON with: risk (0-100 number), verdict ("real"|"uncertain"|"likely_fake"|"no_face"), summary (string), points (array of strings)`,
+        },
+        ...safeFrames.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+      ];
+
+      const response = await createAICompletion({
+        messages: [
+          { role: "system" as const, content: systemPrompt },
+          { role: "user" as const, content: userContent },
+        ],
+        maxTokens: ANALYSIS_MAX_TOKENS,
+        model: ANALYSIS_NVIDIA_MODEL,
+        disableThinking: true,
+        jsonMode: true,
+      });
+
+      const payloadText = extractModelJson(response);
+      let parsed: any = null;
+      try { parsed = JSON.parse(payloadText); } catch { parsed = null; }
+      if (!parsed || typeof parsed !== "object") {
+        return res.status(503).json({ text: FAIL_CLOSED_VIDEO });
+      }
+      const risk = Math.max(0, Math.min(100, Math.round(Number(parsed.risk) || 0)));
+      const allowedVerdicts = ["real", "uncertain", "likely_fake", "no_face"];
+      const result = {
+        risk,
+        verdict: allowedVerdicts.includes(parsed.verdict) ? parsed.verdict : "uncertain",
+        summary: cleanText(parsed.summary, 200) || "Video check finished.",
+        points: Array.isArray(parsed.points)
+          ? parsed.points
+              .filter((point: unknown): point is string => typeof point === "string")
+              .slice(0, 4)
+              .map((point: string) => cleanText(point, 160))
+          : [],
+      };
+      res.json({ text: JSON.stringify(result) });
+    } catch (error: any) {
+      console.error("AI Video Analyze Error:", error);
+      if (error?.status === 429 || error?.status === 404 || error?.status === 503) {
+        res.status(503).json({ text: FAIL_CLOSED_VIDEO });
+        return;
+      }
+      res.status(500).json({ error: error.message });
     }
   });
 

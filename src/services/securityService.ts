@@ -13,6 +13,14 @@ export interface SecurityAnalysis {
   source?: 'local' | 'server';
 }
 
+export interface VideoDeepfakeResult {
+  risk: number; // 0 (no sign) to 100 (clear manipulation sign)
+  verdict: 'real' | 'uncertain' | 'likely_fake' | 'no_face' | 'unavailable';
+  summary: string;
+  points: string[];
+  isAnalyzed: boolean;
+}
+
 export interface GroupVerification {
   isVerified: boolean;
   status: 'verified' | 'suspicious' | 'unverified';
@@ -225,6 +233,36 @@ export class SecurityService {
     } catch (error) {
       console.error("Call analysis failed:", error);
       return ANALYSIS_UNAVAILABLE;
+    }
+  }
+
+  static async analyzeVideo(frames: string[], local?: { frozen?: boolean; repeatedFrames?: boolean }): Promise<VideoDeepfakeResult> {
+    const unavailable: VideoDeepfakeResult = {
+      risk: 0,
+      verdict: 'unavailable',
+      summary: 'AI video check is unavailable. Local video checks still run.',
+      points: [],
+      isAnalyzed: false,
+    };
+    try {
+      const res = await authenticatedFetch('/api/analyze-video', {
+        method: 'POST',
+        body: JSON.stringify({ frames, local }),
+      });
+      if (!res.ok) return unavailable;
+      const { text } = await res.json();
+      const result = JSON.parse(text || '{}');
+      if (result.verdict === 'unavailable') return unavailable;
+      return {
+        risk: this.clampScore(Number(result.risk) || 0),
+        verdict: result.verdict || 'uncertain',
+        summary: result.summary || 'Video check finished.',
+        points: Array.isArray(result.points) ? result.points : [],
+        isAnalyzed: true,
+      };
+    } catch (error) {
+      console.error('Video analysis failed:', error);
+      return unavailable;
     }
   }
 

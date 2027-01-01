@@ -1386,6 +1386,8 @@ export default function App() {
 
   useEffect(() => {
     if (!activeVideoCall || activeCallType !== 'video') {
+      deepfakeLocalSignalsRef.current = { frozen: false, repeatedFrames: false };
+      setDeepfakeLocalRisk(0);
       setVideoPatternStatus('waiting');
       return;
     }
@@ -1422,7 +1424,10 @@ export default function App() {
           }
           const averageChange = difference / ((canvas.width * canvas.height * 3) * 255);
           lowMotionSamples = averageChange < 0.0015 ? lowMotionSamples + 1 : 0;
-          setVideoPatternStatus(lowMotionSamples >= 10 || repeatedPatternSamples >= 3 ? 'warning' : 'monitoring');
+          const isVideoPatternWarning = lowMotionSamples >= 10 || repeatedPatternSamples >= 3;
+          deepfakeLocalSignalsRef.current = { frozen: lowMotionSamples >= 10, repeatedFrames: repeatedPatternSamples >= 3 };
+          setVideoPatternStatus(isVideoPatternWarning ? 'warning' : 'monitoring');
+          setDeepfakeLocalRisk(isVideoPatternWarning ? 60 : 10);
         }
         priorFrame = new Uint8ClampedArray(currentFrame);
       } catch {
@@ -1431,6 +1436,71 @@ export default function App() {
     }, 1000);
     return () => window.clearInterval(interval);
   }, [activeVideoCall, activeCallType, hasRemoteVideo]);
+
+  // AI deepfake check. Captures two frames from the remote video and sends them
+  // to the server every few seconds. It cannot confirm identity; it only flags
+  // visible face-swap signs. The local motion warning stays in force.
+  useEffect(() => {
+    if (!activeVideoCall || activeCallType !== 'video' || profile?.callSettings?.deepfakeScan === false) {
+      setDeepfakeAiRisk(0);
+      setDeepfakeStatus('Deepfake scanner is idle');
+      deepfakeAiCheckBusyRef.current = false;
+      return;
+    }
+    let cancelled = false;
+    setDeepfakeStatus('Starting deepfake scan');
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    let lastCheckAt = 0;
+    const wait = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms));
+
+    const runDeepfakeCheck = async () => {
+      if (cancelled || deepfakeAiCheckBusyRef.current || !context) return;
+      if (Date.now() - lastCheckAt < 14000) return;
+      const video = document.getElementById('remote-video') as HTMLVideoElement | null;
+      if (!video || !video.videoWidth || !video.videoHeight || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      lastCheckAt = Date.now();
+      deepfakeAiCheckBusyRef.current = true;
+      try {
+        const width = 320;
+        const height = Math.max(1, Math.round((video.videoHeight / video.videoWidth) * width));
+        canvas.width = width;
+        canvas.height = height;
+        const frames: string[] = [];
+        const capture = () => {
+          context.drawImage(video, 0, 0, width, height);
+          frames.push(canvas.toDataURL('image/jpeg', 0.6));
+        };
+        capture();
+        await wait(400);
+        if (cancelled) return;
+        capture();
+        setDeepfakeStatus('Checking frames with AI...');
+        const result = await SecurityService.analyzeVideo(frames, deepfakeLocalSignalsRef.current);
+        if (cancelled) return;
+        if (result.isAnalyzed) {
+          setDeepfakeAiRisk(result.risk);
+          const detail = result.points.slice(0, 2).join(' ');
+          setDeepfakeStatus(`${result.summary}${detail ? ` ${detail}` : ''}`.slice(0, 260));
+        } else {
+          setDeepfakeStatus('AI video check is unavailable now. Local video checks still run.');
+        }
+      } catch (error) {
+        console.warn('Deepfake video check failed:', error);
+        if (!cancelled) setDeepfakeStatus('AI video check failed. Local video checks still run.');
+      } finally {
+        deepfakeAiCheckBusyRef.current = false;
+      }
+    };
+
+    const firstTimer = window.setTimeout(runDeepfakeCheck, 4000);
+    const interval = window.setInterval(runDeepfakeCheck, 15000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(firstTimer);
+      window.clearInterval(interval);
+    };
+  }, [activeVideoCall, activeCallType, hasRemoteVideo, profile?.callSettings?.deepfakeScan]);
 
   const toggleCamera = async () => {
     if (isCameraOn) {
@@ -1533,8 +1603,13 @@ export default function App() {
   const callThreatWarnedRef = useRef(false);
   const lastCallAiCheckRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const [callSecurityStatus, setCallSecurityStatus] = useState<SecurityAnalysis | null>(null);
-  const [deepfakeRisk, setDeepfakeRisk] = useState<number | null>(null);
-  const [deepfakeStatus, setDeepfakeStatus] = useState<string>('Analyzing facial micro-expressions...');
+  const [deepfakeAiRisk, setDeepfakeAiRisk] = useState<number>(0);
+  const [deepfakeLocalRisk, setDeepfakeLocalRisk] = useState<number>(0);
+  const [deepfakeStatus, setDeepfakeStatus] = useState<string>('Deepfake scanner is idle');
+  const deepfakeAiCheckBusyRef = useRef(false);
+  const deepfakeLocalSignalsRef = useRef<{ frozen: boolean; repeatedFrames: boolean }>({ frozen: false, repeatedFrames: false });
+  // Local warning is never removed by the AI result.
+  const deepfakeRisk = Math.max(deepfakeAiRisk, deepfakeLocalRisk);
   const [newsStories, setNewsStories] = useState<any[]>([]);
 
   useEffect(() => {
@@ -10622,34 +10697,34 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className={cn(
-                    "hidden",
-                    (deepfakeRisk || 0) > 80 
-                      ? "bg-red-500/20 border-red-500/40" 
-                      : (deepfakeRisk || 0) > 40 ? "bg-yellow-500/20 border-yellow-500/40" : "bg-black/40 border-white/10"
-                  )}>
-                    <h4 className="text-[10px] font-bold text-zinc-500 uppercase tracking-widest mb-3">Deepfake Scanner</h4>
-                    <div className="flex items-center gap-3 mb-2 shrink-0">
-                      <div className="relative w-12 h-12 rounded-full border border-white/20 flex items-center justify-center shrink-0">
-                        {isCalling && <div className="absolute inset-0 rounded-full border-t-2 border-emerald-500 animate-spin" />}
-                        <Eye className={cn("w-5 h-5", (deepfakeRisk || 0) > 80 ? 'text-red-500 animate-pulse' : 'text-emerald-500')} />
+                  {activeCallType === 'video' && profile?.callSettings?.deepfakeScan !== false && (
+                    <div className={cn(
+                      "p-3 backdrop-blur-md border rounded-2xl h-36 overflow-y-auto transition-all duration-500",
+                      deepfakeRisk > 80
+                        ? "bg-red-500/20 border-red-500/40"
+                        : deepfakeRisk > 40 ? "bg-yellow-500/20 border-yellow-500/40" : "bg-black/40 border-white/10"
+                    )}>
+                      <h4 className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest mb-3">Deepfake scanner</h4>
+                      <div className="flex items-center gap-2 mb-2">
+                        {deepfakeRisk > 80
+                          ? <ShieldAlert className="w-4 h-4 text-red-500 animate-pulse" />
+                          : deepfakeRisk > 40
+                            ? <ShieldAlert className="w-4 h-4 text-amber-400" />
+                            : <ShieldCheck className="w-4 h-4 text-emerald-500" />}
+                        <span className={cn(
+                          "text-xs font-bold",
+                          deepfakeRisk > 80 ? "text-red-300" : deepfakeRisk > 40 ? "text-amber-300" : "text-emerald-400"
+                        )}>
+                          {deepfakeRisk > 80 ? 'Possible face manipulation' : deepfakeRisk > 40 ? 'Something looks odd' : 'No manipulation sign yet'}
+                        </span>
+                        <span className="ml-auto text-[10px] font-bold text-zinc-400">{100 - deepfakeRisk}% clear</span>
                       </div>
-                      <div>
-                        <div className="text-sm font-bold text-white">Biometric Confidence</div>
-                        <div className="text-xs text-zinc-400">{100 - (deepfakeRisk || 0)}% Authentic</div>
-                      </div>
-                    </div>
-                    <div className="flex-1 overflow-y-auto mt-2">
-                      <p className="text-[11px] text-zinc-300 italic">
-                        {deepfakeStatus}
+                      <p className="text-[11px] text-white/70 leading-relaxed">{deepfakeStatus}</p>
+                      <p className="mt-1 text-[10px] text-zinc-500 leading-relaxed">
+                        AI checks frames for face-swap signs. Low light, filters and blur can look odd too. It does not confirm identity.
                       </p>
-                      {(deepfakeRisk || 0) > 50 && (
-                        <div className="mt-2 text-[10px] font-medium text-red-400 uppercase tracking-wider animate-pulse">
-                          ⚠️ Live video manipulation detected
-                        </div>
-                      )}
                     </div>
-                  </div>
+                  )}
 
                   {activeCallType === 'video' && (
                     <div className={cn(
