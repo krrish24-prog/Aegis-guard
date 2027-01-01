@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aegis-guard-shell-v3';
+const CACHE_NAME = 'aegis-guard-shell-v4';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -28,27 +28,49 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   const sameOrigin = url.origin === self.location.origin;
   if (!sameOrigin) return;
+  // API answers must always come from the server, never from the cache.
+  if (url.pathname.startsWith('/api/')) return;
 
+  // Pages: show the saved page at once, then fetch a new copy for the next
+  // open. The installed phone app opens fast even while the server wakes up.
   if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match('/index.html');
+      const refresh = fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put('/index.html', copy));
+          if (response && response.ok) cache.put('/index.html', response.clone());
           return response;
         })
-        .catch(() => caches.match('/index.html'))
-    );
+        .catch(() => null);
+      if (cached) {
+        event.waitUntil(refresh);
+        return cached;
+      }
+      const fresh = await refresh;
+      return fresh || new Response('You are offline. Check the internet connection and try again.', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    })());
     return;
   }
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      const fresh = fetch(request).then((response) => {
-        if (response.ok) caches.open(CACHE_NAME).then((cache) => cache.put(request, response.clone()));
+  // Files (JavaScript, styles, images): keep a copy for the next open.
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    const cached = await cache.match(request);
+    const update = fetch(request)
+      .then((response) => {
+        if (response && response.ok) cache.put(request, response.clone());
         return response;
-      }).catch(() => cached);
-      return cached || fresh;
-    })
-  );
+      })
+      .catch(() => null);
+    if (cached) {
+      event.waitUntil(update);
+      return cached;
+    }
+    const fresh = await update;
+    return fresh || (await cache.match('/app-logo.png')) || Response.error();
+  })());
 });
