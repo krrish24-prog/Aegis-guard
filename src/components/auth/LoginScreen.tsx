@@ -16,6 +16,7 @@ export interface LoginScreenProps {
   onForgotPassword: (email: string) => Promise<{ success: boolean; message: string }>;
   isLoggingIn: boolean;
   error: string | null;
+  notice?: { kind: 'info' | 'error'; text: string } | null;
 }
 
 const inputCls =
@@ -173,6 +174,7 @@ export default function LoginScreen({
   onForgotPassword,
   isLoggingIn,
   error,
+  notice,
 }: LoginScreenProps) {
   const [step, setStep] = useState<Step>('email');
   const [email, setEmail] = useState('');
@@ -266,6 +268,22 @@ export default function LoginScreen({
               >
                 <AlertTriangle className="w-5 h-5 shrink-0" />
                 <p>{error}</p>
+              </motion.div>
+            )}
+
+            {notice && (
+              <motion.div
+                initial={{ opacity: 0, y: -8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className={cn(
+                  'p-4 rounded-2xl flex items-center gap-3 text-sm',
+                  notice.kind === 'error'
+                    ? 'bg-red-500/10 border border-red-500/20 text-red-400'
+                    : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400',
+                )}
+              >
+                {notice.kind === 'error' ? <AlertTriangle className="w-5 h-5 shrink-0" /> : <ShieldCheck className="w-5 h-5 shrink-0" />}
+                <p>{notice.text}</p>
               </motion.div>
             )}
 

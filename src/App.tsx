@@ -17,6 +17,7 @@ import {
   onAuthStateChanged, 
   User as FirebaseUser,
   signInWithEmailAndPassword,
+  signInWithCustomToken,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   deleteUser,
@@ -110,11 +111,11 @@ import {
   VideoOff,
   CircleDashed,
   MonitorSmartphone,
-  QrCode,
   Smile,
   Film
 } from 'lucide-react';
 import EmojiPicker, { Theme, EmojiStyle } from 'emoji-picker-react';
+import QRCode from 'qrcode';
 import { motion, AnimatePresence } from 'motion/react';
 import { ContactStatusService, ContactStatus } from './services/contactStatusService';
 import { EncryptionService } from './services/encryptionService';
@@ -2319,25 +2320,154 @@ export default function App() {
 
   const [language, setLanguage] = useState<Language>('en');
   const [activeSettingsTab, setActiveSettingsTab] = useState<'main' | 'profile' | 'account' | 'linked_devices' | 'privacy' | 'storage' | 'chats' | 'calls' | 'notifications' | 'help'>('main');
-  const [linkedDevices, setLinkedDevices] = useState([
-    { id: '1', name: 'Google Chrome (Mac OS)', ip: '192.168.1.10', location: 'San Francisco, CA', lastActive: new Date().toISOString(), isActive: true },
-    { id: '2', name: 'Safari (iPhone 14)', ip: '172.20.10.2', location: 'San Francisco, CA', lastActive: new Date(Date.now() - 86400000).toISOString(), isActive: false }
-  ]);
+  type LinkedDeviceRow = { id: string; name: string; ip: string; location: string; lastActive: string; isActive: boolean };
+  const [linkedDevices, setLinkedDevices] = useState<LinkedDeviceRow[]>([]);
   const [showLinkQR, setShowLinkQR] = useState(false);
   const [showLinkPhone, setShowLinkPhone] = useState(false);
-  
-  const handleSimulateDeviceLink = () => {
-     setShowLinkQR(false);
-     setShowLinkPhone(false);
-     setLinkedDevices(prev => [{
-        id: Math.random().toString(),
-        name: 'Aegis Web Client',
-        ip: '10.0.0.5',
-        location: 'Current Location',
-        lastActive: new Date().toISOString(),
-        isActive: true
-     }, ...prev]);
-     alert("New device linked successfully!");
+  const [linkQr, setLinkQr] = useState<{ code: string; url: string; image: string; expiresAt: number } | null>(null);
+  const [linkQrBusy, setLinkQrBusy] = useState(false);
+  const [linkQrError, setLinkQrError] = useState<string | null>(null);
+  const linkPollRef = useRef<number | null>(null);
+  const [deviceLinkNotice, setDeviceLinkNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+
+  const stopLinkPoll = () => {
+    if (linkPollRef.current !== null) {
+      window.clearInterval(linkPollRef.current);
+      linkPollRef.current = null;
+    }
+  };
+
+  const closeLinkQr = () => {
+    stopLinkPoll();
+    setLinkQr(null);
+    setLinkQrError(null);
+    setShowLinkQR(false);
+  };
+
+  useEffect(() => stopLinkPoll, []);
+
+  // The phone opened the link inside the QR code. Redeem the one-time code and
+  // sign in to the account that showed the code.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('link');
+    if (!code) return;
+    params.delete('link');
+    const rest = params.toString();
+    window.history.replaceState({}, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
+    let cancelled = false;
+    const run = async () => {
+      setDeviceLinkNotice({ kind: 'info', text: 'Linking this device to your account...' });
+      try {
+        const ua = navigator.userAgent;
+        const deviceName = /Android/i.test(ua) ? 'Android phone' : /iPhone|iPad/i.test(ua) ? 'iPhone' : 'Web browser';
+        const response = await fetch('/api/link/redeem', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code, deviceName }),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok || !data.token) throw new Error(data.error || 'Could not link this device.');
+        await signInWithCustomToken(auth, data.token);
+        if (!cancelled) setDeviceLinkNotice(null);
+      } catch (error: any) {
+        if (!cancelled) setDeviceLinkNotice({ kind: 'error', text: error?.message || 'Could not link this device. Please try again.' });
+      }
+    };
+    void run();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Show the real devices that belong to this account.
+  useEffect(() => {
+    if (!user) {
+      setLinkedDevices([]);
+      return;
+    }
+    const toIso = (value: any) => {
+      const date = typeof value?.toDate === 'function' ? value.toDate() : value ? new Date(value) : new Date();
+      return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
+    };
+    return DeviceService.subscribeToUserDevices(user.uid, (devices) => {
+      const currentId = DeviceService.getCurrentDeviceId();
+      setLinkedDevices(
+        devices
+          .filter(device => device.isActive !== false)
+          .map(device => ({
+            id: device.id,
+            name: device.name || 'Unknown device',
+            ip: device.browser || device.platform || 'Web',
+            location: device.platform || 'Device',
+            lastActive: toIso(device.lastActive),
+            isActive: device.id === currentId,
+          }))
+      );
+    });
+  }, [user]);
+
+  const handleCreateLinkQr = async () => {
+    if (!user || linkQrBusy) return;
+    setShowLinkPhone(false);
+    setShowLinkQR(true);
+    setLinkQrBusy(true);
+    setLinkQrError(null);
+    setLinkQr(null);
+    stopLinkPoll();
+    try {
+      const response = await fetch('/api/link/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.code) throw new Error(data.error || 'Could not make a QR code. Please try again.');
+      const url = `${window.location.origin}/?link=${data.code}`;
+      const image = await QRCode.toDataURL(url, { width: 512, margin: 2, errorCorrectionLevel: 'M' });
+      const expiresAt = Date.parse(data.expiresAt) || Date.now() + 5 * 60 * 1000;
+      setLinkQr({ code: data.code, url, image, expiresAt });
+      linkPollRef.current = window.setInterval(async () => {
+        if (Date.now() > expiresAt) {
+          stopLinkPoll();
+          setLinkQr(null);
+          setLinkQrError('This QR code expired. Make a new one to link your phone.');
+          return;
+        }
+        try {
+          const check = await fetch(`/api/link/status?code=${encodeURIComponent(data.code)}`, {
+            headers: { Authorization: `Bearer ${await user.getIdToken()}` },
+          });
+          const status = await check.json().catch(() => ({}));
+          if (status.status === 'used') {
+            stopLinkPoll();
+            setLinkQr(null);
+            setShowLinkQR(false);
+            showToast('Device linked. It now appears in Linked Devices.');
+          } else if (status.status === 'expired') {
+            stopLinkPoll();
+            setLinkQr(null);
+            setLinkQrError('This QR code expired. Make a new one to link your phone.');
+          }
+        } catch {
+          // A short network error must not cancel the QR code.
+        }
+      }, 3000);
+    } catch (error: any) {
+      setLinkQrError(error?.message || 'Could not make a QR code. Please try again.');
+    } finally {
+      setLinkQrBusy(false);
+    }
+  };
+
+  const handleRevokeLinkedDevice = async (deviceId: string) => {
+    if (!user) return;
+    try {
+      await DeviceService.revokeDevice(user.uid, deviceId);
+      if (DeviceService.getCurrentDeviceId() === deviceId) {
+        showToast('This device was signed out.');
+      }
+    } catch (error) {
+      console.error('Could not sign out device', error);
+      showToast('Could not sign out this device. Try again.');
+    }
   };
   const [chatWallpaper, setChatWallpaper] = useState<string | null>(null);
   const [fontSize, setFontSize] = useState<'small' | 'medium' | 'large'>('medium');
@@ -5925,6 +6055,7 @@ export default function App() {
       onForgotPassword={handleForgotPassword}
       isLoggingIn={isLoggingIn} 
       error={loginError || firestoreError}
+      notice={deviceLinkNotice}
     />
   );
 
@@ -8499,7 +8630,7 @@ export default function App() {
                     >
                       <tab.icon className={cn("w-5 h-5", activeSettingsTab === tab.id ? (theme === 'glow' ? "text-white" : "text-emerald-500") : "text-zinc-400")} />
                       <span className="flex-1 text-left">{tab.label}</span>
-                      {(tab.id === 'calls' || tab.id === 'linked_devices') && <ComingSoonBadge compact />}
+                      {tab.id === 'calls' && <ComingSoonBadge compact />}
                     </button>
                   ))}
                 </div>
@@ -8771,35 +8902,38 @@ export default function App() {
                                 "text-xs font-bold uppercase tracking-widest",
                                 theme === 'glow' ? "text-emerald-500/50" : "text-zinc-400"
                               )}>Linked Devices</h3>
-                              <ComingSoonBadge />
                             </div>
                             <div className="flex gap-2">
                                 <button disabled className="px-3 py-1.5 rounded-lg bg-zinc-100 text-xs font-bold transition-colors text-zinc-400 border border-zinc-200 shadow-sm cursor-not-allowed flex items-center gap-2">Link with Phone Number <ComingSoonBadge compact /></button>
-                                <button disabled className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm cursor-not-allowed flex items-center gap-2 opacity-70", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>Link Device (QR) <ComingSoonBadge compact /></button>
+                                <button onClick={handleCreateLinkQr} disabled={linkQrBusy} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>Link Device (QR)</button>
                             </div>
                         </div>
 
                         {showLinkQR && (
-                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm bg-white border-zinc-200">
-                               <h4 className="font-bold text-zinc-900">Scan QR Code</h4>
-                               <p className="text-xs text-zinc-500 text-center max-w-xs">Use the Aegis Secure Chat app on your phone to scan this code.</p>
-                               <div className="bg-white p-4 border border-zinc-200 shadow-sm rounded-xl">
-                                   <QrCode className="w-48 h-48 text-zinc-900" />
-                               </div>
-                               <button onClick={handleSimulateDeviceLink} className="text-xs font-bold text-emerald-600 underline">Simulate Scan (Testing)</button>
-                               <button onClick={() => setShowLinkQR(false)} className="text-xs font-bold text-zinc-500 mt-4">Cancel</button>
-                           </div>
-                        )}
-
-                        {showLinkPhone && (
-                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm bg-white border-zinc-200">
-                               <h4 className="font-bold text-zinc-900">Link with Phone Number</h4>
-                               <p className="text-xs text-zinc-500 text-center max-w-xs">Enter your phone number to receive a secure link code.</p>
-                               <div className="w-full max-w-xs flex flex-col gap-2">
-                                   <input type="tel" placeholder="+1 (555) 000-0000" className="w-full px-4 py-2 border border-zinc-300 rounded-lg text-sm" />
-                                   <button onClick={handleSimulateDeviceLink} className="w-full py-2 bg-emerald-500 text-white rounded-lg text-sm font-bold shadow-sm">Send Code</button>
-                               </div>
-                               <button onClick={() => setShowLinkPhone(false)} className="text-xs font-bold text-zinc-500 mt-4">Cancel</button>
+                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm border-zinc-200 bg-zinc-50">
+                               <h4 className="font-bold text-zinc-900">Link a phone with this QR code</h4>
+                               <p className="text-xs text-zinc-500 text-center max-w-xs">Open the phone camera and scan this code. Open the link it shows. The phone then signs in to your account.</p>
+                               {linkQrBusy && !linkQr && (
+                                   <div className="w-48 h-48 flex items-center justify-center">
+                                       <span className="w-6 h-6 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
+                                   </div>
+                               )}
+                               {linkQr && (
+                                   <>
+                                     <div className="bg-white p-4 border border-zinc-200 shadow-sm rounded-xl">
+                                         <img src={linkQr.image} alt="QR code to link a phone" className="w-48 h-48" />
+                                     </div>
+                                     <p className="text-xs font-bold text-zinc-700 tracking-[0.2em]">{linkQr.code}</p>
+                                     <p className="text-[11px] text-zinc-500 text-center max-w-xs">The code works one time and expires in 5 minutes. Keep this screen open until the phone links.</p>
+                                   </>
+                               )}
+                               {linkQrError && (
+                                   <p className="text-xs font-bold text-red-600 text-center max-w-xs">{linkQrError}</p>
+                               )}
+                               {!linkQrBusy && (
+                                   <button onClick={handleCreateLinkQr} className="text-xs font-bold text-emerald-600 underline">{linkQrError ? 'Make a new QR code' : 'Show a new QR code'}</button>
+                               )}
+                               <button onClick={closeLinkQr} className="text-xs font-bold text-zinc-500 mt-2">Cancel</button>
                            </div>
                         )}
 
@@ -8825,7 +8959,7 @@ export default function App() {
                                    </div>
                                 </div>
                                 <button 
-                                   onClick={() => setLinkedDevices(prev => prev.filter(d => d.id !== device.id))}
+                                   onClick={() => void handleRevokeLinkedDevice(device.id)}
                                    className="p-2 text-zinc-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                                 >
                                    <Trash2 className="w-4 h-4" />
@@ -9522,7 +9656,7 @@ export default function App() {
                     >
                       <tab.icon className={cn("w-4 h-4", activeSettingsTab === tab.id ? (theme === 'glow' ? "text-white" : "text-emerald-500") : "text-zinc-400")} />
                       <span className="flex-1 text-left">{tab.label}</span>
-                      {(tab.id === 'calls' || tab.id === 'linked_devices') && <ComingSoonBadge compact />}
+                      {tab.id === 'calls' && <ComingSoonBadge compact />}
                     </button>
                   ))}
                 </div>
@@ -9698,31 +9832,37 @@ export default function App() {
                        <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
                               <h4 className="text-sm font-bold text-zinc-900">Linked Devices</h4>
-                              <ComingSoonBadge />
                             </div>
                             <div className="flex gap-2">
                                 <button disabled className="px-3 py-1.5 rounded-lg bg-zinc-100 text-xs font-bold transition-colors text-zinc-400 border border-zinc-200 shadow-sm cursor-not-allowed flex items-center gap-2">Phone Number <ComingSoonBadge compact /></button>
-                                <button disabled className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm cursor-not-allowed flex items-center gap-2 opacity-70", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>QR Code <ComingSoonBadge compact /></button>
+                                <button onClick={handleCreateLinkQr} disabled={linkQrBusy} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>QR Code</button>
                             </div>
                         </div>
                         {showLinkQR && (
-                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm bg-white border-zinc-200">
-                               <h4 className="font-bold text-zinc-900">Scan QR Code</h4>
-                               <div className="bg-white p-4 border border-zinc-200 shadow-sm rounded-xl">
-                                   <QrCode className="w-48 h-48 text-zinc-900" />
-                               </div>
-                               <button onClick={handleSimulateDeviceLink} className="text-xs font-bold text-emerald-600 underline">Simulate Scan</button>
-                               <button onClick={() => setShowLinkQR(false)} className="text-xs font-bold text-zinc-500 mt-4">Cancel</button>
-                           </div>
-                        )}
-                        {showLinkPhone && (
-                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm bg-white border-zinc-200">
-                               <h4 className="font-bold text-zinc-900">Link with Phone</h4>
-                               <div className="w-full max-w-xs flex flex-col gap-2">
-                                   <input type="tel" placeholder="+1 (555)" className="w-full px-4 py-2 border border-zinc-300 rounded-lg text-sm" />
-                                   <button onClick={handleSimulateDeviceLink} className="w-full py-2 bg-emerald-500 text-white rounded-lg text-sm font-bold shadow-sm">Send Code</button>
-                               </div>
-                               <button onClick={() => setShowLinkPhone(false)} className="text-xs font-bold text-zinc-500 mt-4">Cancel</button>
+                           <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm border-zinc-200 bg-zinc-50">
+                               <h4 className="font-bold text-zinc-900">Link a phone with this QR code</h4>
+                               <p className="text-xs text-zinc-500 text-center max-w-xs">Open the phone camera and scan this code. Open the link it shows. The phone then signs in to your account.</p>
+                               {linkQrBusy && !linkQr && (
+                                   <div className="w-48 h-48 flex items-center justify-center">
+                                       <span className="w-6 h-6 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
+                                   </div>
+                               )}
+                               {linkQr && (
+                                   <>
+                                     <div className="bg-white p-4 border border-zinc-200 shadow-sm rounded-xl">
+                                         <img src={linkQr.image} alt="QR code to link a phone" className="w-48 h-48" />
+                                     </div>
+                                     <p className="text-xs font-bold text-zinc-700 tracking-[0.2em]">{linkQr.code}</p>
+                                     <p className="text-[11px] text-zinc-500 text-center max-w-xs">The code works one time and expires in 5 minutes. Keep this screen open until the phone links.</p>
+                                   </>
+                               )}
+                               {linkQrError && (
+                                   <p className="text-xs font-bold text-red-600 text-center max-w-xs">{linkQrError}</p>
+                               )}
+                               {!linkQrBusy && (
+                                   <button onClick={handleCreateLinkQr} className="text-xs font-bold text-emerald-600 underline">{linkQrError ? 'Make a new QR code' : 'Show a new QR code'}</button>
+                               )}
+                               <button onClick={closeLinkQr} className="text-xs font-bold text-zinc-500 mt-2">Cancel</button>
                            </div>
                         )}
                         <div className="space-y-3">
@@ -9740,7 +9880,7 @@ export default function App() {
                                        <p className="text-[10px] text-zinc-500">{device.ip} • {device.location}</p>
                                    </div>
                                 </div>
-                                <button onClick={() => setLinkedDevices(prev => prev.filter(d => d.id !== device.id))} className="text-[10px] font-bold text-red-500 hover:text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">Log out</button>
+                                <button onClick={() => void handleRevokeLinkedDevice(device.id)} className="text-[10px] font-bold text-red-500 hover:text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">Log out</button>
                               </div>
                           ))}
                         </div>

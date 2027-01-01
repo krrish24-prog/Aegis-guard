@@ -15,6 +15,13 @@ import {
   requestAccountDeletion,
 } from "./server/accountDeletion";
 import {
+  createDeviceLinkCode,
+  getDeviceLinkStatus,
+  LinkInvalidCode,
+  LinkNotConfigured,
+  redeemDeviceLinkCode,
+} from "./server/linkDevice";
+import {
   b2ObjectUrl,
   buildB2ObjectKey,
   createPresignedGetUrl,
@@ -300,6 +307,7 @@ async function startServer() {
     message: { error: "Too many deletion requests. Wait 15 minutes and try again." },
   });
   app.use("/api/account-deletion", accountDeletionLimiter);
+  app.use("/api/link", apiLimiter);
   app.use("/api/push/send", apiLimiter);
   app.use("/api/security-assistant", aiLimiter);
   app.use("/api/malware-score", aiLimiter);
@@ -317,6 +325,8 @@ async function startServer() {
     if (apiPath === "/storage/status") return next();
     if (apiPath === "/account-deletion") return next();
     if (apiPath === "/account-deletion/confirm") return next();
+    // The phone is not signed in yet when it redeems a QR link code.
+    if (apiPath === "/link/redeem") return next();
     return requireFirebaseAuth(req as AuthenticatedRequest, res, next);
   });
 
@@ -1528,6 +1538,58 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
       }
       console.error("Account deletion error:", error);
       res.status(500).json({ error: "Deletion failed. Please send the request by email." });
+    }
+  });
+
+  // Link a second device (for example a phone) with a QR code. The signed-in
+  // device makes a one-time code, the phone redeems it and signs in to the
+  // same account with a Firebase custom token.
+  app.post("/api/link/create", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      const result = await createDeviceLinkCode(firebaseUser.uid, firebaseUser.email || "");
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      if (error instanceof LinkNotConfigured) {
+        return res.status(503).json({
+          error: "QR linking is not set up on the server yet. Add FIREBASE_SERVICE_ACCOUNT_JSON on Render, then try again.",
+        });
+      }
+      console.error("Device link create error:", error);
+      res.status(500).json({ error: "Could not make a QR code. Please try again." });
+    }
+  });
+
+  app.get("/api/link/status", async (req: AuthenticatedRequest, res) => {
+    const firebaseUser = req.firebaseUser;
+    if (!firebaseUser) return res.status(401).json({ error: "Please sign in first." });
+    try {
+      const result = await getDeviceLinkStatus(firebaseUser.uid, req.query.code);
+      res.json({ ok: true, ...result });
+    } catch (error: any) {
+      if (error instanceof LinkInvalidCode) return res.json({ ok: true, status: "expired" });
+      console.error("Device link status error:", error);
+      res.status(500).json({ error: "Could not check the QR code." });
+    }
+  });
+
+  app.post("/api/link/redeem", async (req, res) => {
+    try {
+      const result = await redeemDeviceLinkCode(req.body?.code, req.body?.deviceName);
+      console.log("Device link redeemed");
+      res.json({ ok: true, token: result.token });
+    } catch (error: any) {
+      if (error instanceof LinkInvalidCode) {
+        return res.status(400).json({ error: error.message });
+      }
+      if (error instanceof LinkNotConfigured) {
+        return res.status(503).json({
+          error: "QR linking is not set up on the server yet. Add FIREBASE_SERVICE_ACCOUNT_JSON on Render, then try again.",
+        });
+      }
+      console.error("Device link redeem error:", error);
+      res.status(500).json({ error: "Could not link this device. Please try again." });
     }
   });
 
