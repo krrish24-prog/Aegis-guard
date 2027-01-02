@@ -19,6 +19,7 @@ import {
   DeviceNotAllowed,
   getDeviceLinkStatus,
   getRequestIp,
+  DeviceSignedOut,
   LinkInvalidCode,
   LinkNotConfigured,
   listUserDevices,
@@ -1607,6 +1608,9 @@ You are security-aware, so warn about scams, phishing, malware, risky links, pri
     } catch (error: any) {
       if (error instanceof LinkNotConfigured) {
         return res.status(503).json({ error: "Device list is not set up on the server yet." });
+      }
+      if (error instanceof DeviceSignedOut) {
+        return res.status(403).json({ error: error.message, code: "DEVICE_SIGNED_OUT" });
       }
       if (error instanceof DeviceNotAllowed) return res.status(403).json({ error: error.message });
       console.error("Device save error:", error);

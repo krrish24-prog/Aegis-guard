@@ -36,7 +36,12 @@ async function deviceApi(path: string, init: RequestInit = {}) {
     },
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Device request failed.');
+  if (!response.ok) {
+    const error: any = new Error(data.error || 'Device request failed.');
+    error.code = data.code || '';
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
@@ -47,6 +52,10 @@ export class DeviceService {
 
   static getCurrentDeviceId(): string | null {
     return localStorage.getItem(this.DEVICE_KEY);
+  }
+
+  static clearCurrentDeviceId(): void {
+    localStorage.removeItem(this.DEVICE_KEY);
   }
 
   static getOrCreateDeviceId(): string {
@@ -100,7 +109,7 @@ export class DeviceService {
       body: JSON.stringify({ deviceId }),
     });
     if (this.getCurrentDeviceId() === deviceId) {
-      localStorage.removeItem(this.DEVICE_KEY);
+      this.clearCurrentDeviceId();
     }
   }
 

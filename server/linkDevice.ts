@@ -160,6 +160,13 @@ export class DeviceNotAllowed extends Error {
   }
 }
 
+export class DeviceSignedOut extends Error {
+  constructor() {
+    super('This device was logged out from another device. Sign in again.');
+    this.name = 'DeviceSignedOut';
+  }
+}
+
 /** Adds or updates one device for the signed-in account. */
 export async function saveDeviceForUser(input: DeviceInput) {
   if (!isDeviceLinkConfigured()) throw new LinkNotConfigured();
@@ -173,6 +180,11 @@ export async function saveDeviceForUser(input: DeviceInput) {
   // over an old record of the same phone, so the new account sees it at once.
   if (existing.userId && existing.userId !== input.uid && existing.isActive !== false && input.linkedVia !== 'qr') {
     throw new DeviceNotAllowed();
+  }
+  // A device that was logged out from another device must not come back by
+  // itself. The user has to sign in again (or link it again with a QR code).
+  if (existing.userId && existing.userId === input.uid && existing.isActive === false && input.linkedVia !== 'qr') {
+    throw new DeviceSignedOut();
   }
 
   const data: Record<string, unknown> = {
@@ -232,7 +244,7 @@ export async function revokeUserDevice(uid: string, rawDeviceId: unknown) {
   if (!snapshot.exists) return { ok: true };
   const data = snapshot.data() as { userId?: string };
   if (data.userId && data.userId !== uid) throw new DeviceNotAllowed();
-  await ref.set({ isActive: false, verified: false }, { merge: true });
+  await ref.set({ isActive: false, verified: false, revokedAt: FieldValue.serverTimestamp() }, { merge: true });
   return { ok: true };
 }
 

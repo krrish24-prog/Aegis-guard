@@ -2331,6 +2331,8 @@ export default function App() {
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [linkedDevicesError, setLinkedDevicesError] = useState<string | null>(null);
   const redeemRef = useRef(false);
+  const currentDeviceSeenRef = useRef<string | null>(null);
+  const remoteSignOutRef = useRef(false);
   const linkPollRef = useRef<number | null>(null);
   const [deviceLinkNotice, setDeviceLinkNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
@@ -2397,6 +2399,8 @@ export default function App() {
   useEffect(() => {
     if (!user) {
       setLinkedDevices([]);
+      currentDeviceSeenRef.current = null;
+      remoteSignOutRef.current = false;
       return;
     }
     const toIso = (value: any) => {
@@ -2407,9 +2411,23 @@ export default function App() {
     return DeviceService.subscribeToUserDevices(user.uid, (devices) => {
       setLinkedDevicesError(null);
       const currentId = DeviceService.getCurrentDeviceId();
+      const activeDevices = devices.filter(device => device.isActive !== false);
+      // If another device logs this device out, the list no longer has this
+      // device. End this session here too, but keep the account on the other
+      // device signed in.
+      if (currentId) {
+        if (activeDevices.some(device => device.id === currentId)) {
+          currentDeviceSeenRef.current = currentId;
+        } else if (currentDeviceSeenRef.current === currentId && !remoteSignOutRef.current) {
+          remoteSignOutRef.current = true;
+          DeviceService.clearCurrentDeviceId();
+          showToast('You were logged out of this device from another device.');
+          void handleLogout();
+          return;
+        }
+      }
       setLinkedDevices(
-        devices
-          .filter(device => device.isActive !== false)
+        activeDevices
           .map(device => ({
             id: device.id,
             name: device.name || 'Unknown device',
@@ -2432,7 +2450,18 @@ export default function App() {
         const keyMeta = await KeyManagementService.getOrCreateKeys(user.uid).catch(() => ({ publicKey: '' }));
         if (cancelled) return;
         await DeviceService.registerCurrentDevice(user.uid, keyMeta?.publicKey || '');
-      } catch (error) {
+      } catch (error: any) {
+        // The server says this device was logged out from another device.
+        // End this session here too. Other devices stay signed in.
+        if (!cancelled && error?.code === 'DEVICE_SIGNED_OUT') {
+          if (!remoteSignOutRef.current) {
+            remoteSignOutRef.current = true;
+            DeviceService.clearCurrentDeviceId();
+            showToast('You were logged out of this device from another device.');
+            void handleLogout();
+          }
+          return;
+        }
         if (import.meta.env.DEV) console.warn('Could not save this device:', error);
       }
     };
@@ -3207,13 +3236,24 @@ export default function App() {
 
   const handleSignOut = async () => {
     if (user) {
+      // Remove this device from the account first, so the phone and other
+      // devices stop showing it as an active session. Other devices stay
+      // signed in to their own sessions.
+      const deviceId = DeviceService.getCurrentDeviceId();
+      if (deviceId) {
+        try {
+          await DeviceService.revokeDevice(user.uid, deviceId);
+        } catch (e) {
+          console.warn('Could not sign out this device on the server:', e);
+        }
+      }
       try {
         await updateDoc(doc(db, 'users_public', user.uid), { online: false, lastSeen: serverTimestamp() });
       } catch (e) {
         console.error("Failed to update online status on signout:", e);
       }
     }
-    await auth.signOut();
+    await handleLogout();
   };
 
   const handleEmailAuth = async (email: string, pass: string, isSignUp: boolean) => {
