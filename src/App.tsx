@@ -158,6 +158,7 @@ import AdminDashboard from './components/AdminDashboard';
 import MessageActions from './components/MessageActions';
 import VoiceRecorder from './components/VoiceRecorder';
 import GifPicker from './components/GifPicker';
+import QrScanner from './components/QrScanner';
 import type { CallSession, CallType, MessageReaction, ForwardedMessageMeta, VoiceMessageMeta } from './types';
 import { translations, Language } from './translations';
 import { clsx, type ClassValue } from 'clsx';
@@ -2327,6 +2328,9 @@ export default function App() {
   const [linkQr, setLinkQr] = useState<{ code: string; url: string; image: string; expiresAt: number } | null>(null);
   const [linkQrBusy, setLinkQrBusy] = useState(false);
   const [linkQrError, setLinkQrError] = useState<string | null>(null);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [linkedDevicesError, setLinkedDevicesError] = useState<string | null>(null);
+  const redeemRef = useRef(false);
   const linkPollRef = useRef<number | null>(null);
   const [deviceLinkNotice, setDeviceLinkNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
@@ -2346,6 +2350,37 @@ export default function App() {
 
   useEffect(() => stopLinkPoll, []);
 
+  // Redeems the one-time code from the QR. The phone calls this after the scan
+  // inside the app, or after it opens the link from the QR code.
+  const redeemLinkCode = async (rawCode: string, fromScanner = false) => {
+    if (redeemRef.current) return;
+    redeemRef.current = true;
+    setDeviceLinkNotice({ kind: 'info', text: 'Linking this device to your account...' });
+    try {
+      const ua = navigator.userAgent;
+      const deviceName = /Android/i.test(ua) ? 'Android phone' : /iPhone|iPad/i.test(ua) ? 'iPhone' : 'Web browser';
+      const deviceId = DeviceService.getOrCreateDeviceId();
+      const response = await fetch('/api/link/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: rawCode, deviceName, deviceId, userAgent: ua }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.token) throw new Error(data.error || 'Could not link this device.');
+      await signInWithCustomToken(auth, data.token);
+      setDeviceLinkNotice(null);
+      setShowQrScanner(false);
+      showToast('Device linked. Now open Settings > Linked Devices.');
+    } catch (error: any) {
+      const message = error?.message || 'Could not link this device. Please try again.';
+      setShowQrScanner(false);
+      setDeviceLinkNotice({ kind: 'error', text: message });
+      if (fromScanner) showToast(message);
+    } finally {
+      redeemRef.current = false;
+    }
+  };
+
   // The phone opened the link inside the QR code. Redeem the one-time code and
   // sign in to the account that showed the code.
   useEffect(() => {
@@ -2355,28 +2390,7 @@ export default function App() {
     params.delete('link');
     const rest = params.toString();
     window.history.replaceState({}, '', `${window.location.pathname}${rest ? `?${rest}` : ''}${window.location.hash}`);
-    let cancelled = false;
-    const run = async () => {
-      setDeviceLinkNotice({ kind: 'info', text: 'Linking this device to your account...' });
-      try {
-        const ua = navigator.userAgent;
-        const deviceName = /Android/i.test(ua) ? 'Android phone' : /iPhone|iPad/i.test(ua) ? 'iPhone' : 'Web browser';
-        const deviceId = DeviceService.getOrCreateDeviceId();
-        const response = await fetch('/api/link/redeem', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code, deviceName, deviceId, userAgent: ua }),
-        });
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok || !data.token) throw new Error(data.error || 'Could not link this device.');
-        await signInWithCustomToken(auth, data.token);
-        if (!cancelled) setDeviceLinkNotice(null);
-      } catch (error: any) {
-        if (!cancelled) setDeviceLinkNotice({ kind: 'error', text: error?.message || 'Could not link this device. Please try again.' });
-      }
-    };
-    void run();
-    return () => { cancelled = true; };
+    void redeemLinkCode(code.toUpperCase());
   }, []);
 
   // Show the real devices that belong to this account.
@@ -2389,7 +2403,9 @@ export default function App() {
       const date = typeof value?.toDate === 'function' ? value.toDate() : value ? new Date(value) : new Date();
       return Number.isNaN(date.getTime()) ? new Date().toISOString() : date.toISOString();
     };
+    setLinkedDevicesError(null);
     return DeviceService.subscribeToUserDevices(user.uid, (devices) => {
+      setLinkedDevicesError(null);
       const currentId = DeviceService.getCurrentDeviceId();
       setLinkedDevices(
         devices
@@ -2403,8 +2419,51 @@ export default function App() {
             isActive: device.id === currentId,
           }))
       );
-    });
+    }, (message) => setLinkedDevicesError(message));
   }, [user]);
+
+  // Save this device on the server as soon as the account is ready. This does
+  // not wait for chat keys, so the device always shows its name and IP.
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    const run = async () => {
+      try {
+        const keyMeta = await KeyManagementService.getOrCreateKeys(user.uid).catch(() => ({ publicKey: '' }));
+        if (cancelled) return;
+        await DeviceService.registerCurrentDevice(user.uid, keyMeta?.publicKey || '');
+      } catch (error) {
+        if (import.meta.env.DEV) console.warn('Could not save this device:', error);
+      }
+    };
+    void run();
+    return () => { cancelled = true; };
+  }, [user]);
+
+  const extractLinkCode = (text: string): string | null => {
+    const raw = String(text || '').trim();
+    if (/^[A-Za-z0-9]{8}$/.test(raw)) return raw.toUpperCase();
+    try {
+      const code = new URL(raw).searchParams.get('link');
+      if (code && /^[A-Za-z0-9]{8}$/.test(code)) return code.toUpperCase();
+    } catch {
+      // Not a URL. Try the pattern below.
+    }
+    const match = raw.match(/[?&]link=([A-Za-z0-9]{8})/);
+    return match ? match[1].toUpperCase() : null;
+  };
+
+  // The phone scanner sends the QR text here. Redeem it once, inside the app.
+  const handleScanResult = (text: string) => {
+    if (redeemRef.current) return;
+    const code = extractLinkCode(text);
+    if (!code) {
+      setShowQrScanner(false);
+      showToast('This is not an Aegis Guard link code. Scan the QR code shown on the other device.');
+      return;
+    }
+    void redeemLinkCode(code, true);
+  };
 
   const handleCreateLinkQr = async () => {
     if (!user || linkQrBusy) return;
@@ -8907,7 +8966,8 @@ export default function App() {
                                 theme === 'glow' ? "text-emerald-500/50" : "text-zinc-400"
                               )}>Linked Devices</h3>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap justify-end">
+                                <button onClick={() => { closeLinkQr(); setShowQrScanner(true); }} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2", theme !== 'light' ? "bg-emerald-600 text-white" : "bg-zinc-900 text-white")}><Camera className="w-3.5 h-3.5" /> Scan QR code</button>
                                 <button disabled className="px-3 py-1.5 rounded-lg bg-zinc-100 text-xs font-bold transition-colors text-zinc-400 border border-zinc-200 shadow-sm cursor-not-allowed flex items-center gap-2">Link with Phone Number <ComingSoonBadge compact /></button>
                                 <button onClick={handleCreateLinkQr} disabled={linkQrBusy} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>Link Device (QR)</button>
                             </div>
@@ -8916,7 +8976,7 @@ export default function App() {
                         {showLinkQR && (
                            <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm border-zinc-200 bg-zinc-50">
                                <h4 className="font-bold text-zinc-900">Link a phone with this QR code</h4>
-                               <p className="text-xs text-zinc-500 text-center max-w-xs">Open the phone camera and scan this code. Open the link it shows. The phone then signs in to your account.</p>
+                               <p className="text-xs text-zinc-500 text-center max-w-xs">On the other device, open Aegis Guard, go to Settings &gt; Linked Devices and tap Scan QR code. Then point the camera at this code. It links after one scan.</p>
                                {linkQrBusy && !linkQr && (
                                    <div className="w-48 h-48 flex items-center justify-center">
                                        <span className="w-6 h-6 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
@@ -8971,12 +9031,18 @@ export default function App() {
                               </div>
                           ))}
                           
-                          {linkedDevices.length === 0 && (
+                          {linkedDevicesError && (
+                             <div className="p-4 text-center text-xs font-bold text-red-600 border border-red-200 bg-red-50 rounded-2xl">
+                               {linkedDevicesError}
+                             </div>
+                          )}
+                          {linkedDevices.length === 0 && !linkedDevicesError && (
                              <div className="p-8 text-center text-zinc-500 border border-dashed rounded-2xl">
                                No linked devices.
                              </div>
                           )}
                         </div>
+                        {showQrScanner && <QrScanner onClose={() => setShowQrScanner(false)} onResult={handleScanResult} />}
                       </section>
                     </div>
                   )}
@@ -9837,7 +9903,8 @@ export default function App() {
                             <div className="flex items-center gap-2">
                               <h4 className="text-sm font-bold text-zinc-900">Linked Devices</h4>
                             </div>
-                            <div className="flex gap-2">
+                            <div className="flex gap-2 flex-wrap justify-end">
+                                <button onClick={() => { closeLinkQr(); setShowQrScanner(true); }} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2", theme !== 'light' ? "bg-emerald-600 text-white" : "bg-zinc-900 text-white")}><Camera className="w-3.5 h-3.5" /> Scan QR code</button>
                                 <button disabled className="px-3 py-1.5 rounded-lg bg-zinc-100 text-xs font-bold transition-colors text-zinc-400 border border-zinc-200 shadow-sm cursor-not-allowed flex items-center gap-2">Phone Number <ComingSoonBadge compact /></button>
                                 <button onClick={handleCreateLinkQr} disabled={linkQrBusy} className={cn("px-3 py-1.5 rounded-lg text-xs font-bold transition-colors shadow-sm flex items-center gap-2 disabled:opacity-60", theme === 'glow' ? "bg-emerald-500 text-white" : "bg-emerald-500 text-white")}>QR Code</button>
                             </div>
@@ -9845,7 +9912,7 @@ export default function App() {
                         {showLinkQR && (
                            <div className="p-8 border rounded-2xl flex flex-col items-center justify-center space-y-4 shadow-sm border-zinc-200 bg-zinc-50">
                                <h4 className="font-bold text-zinc-900">Link a phone with this QR code</h4>
-                               <p className="text-xs text-zinc-500 text-center max-w-xs">Open the phone camera and scan this code. Open the link it shows. The phone then signs in to your account.</p>
+                               <p className="text-xs text-zinc-500 text-center max-w-xs">On the other device, open Aegis Guard, go to Settings &gt; Linked Devices and tap Scan QR code. Then point the camera at this code. It links after one scan.</p>
                                {linkQrBusy && !linkQr && (
                                    <div className="w-48 h-48 flex items-center justify-center">
                                        <span className="w-6 h-6 rounded-full border-2 border-emerald-500 border-t-transparent animate-spin" />
@@ -9888,7 +9955,14 @@ export default function App() {
                                 <button onClick={() => void handleRevokeLinkedDevice(device.id)} className="text-[10px] font-bold text-red-500 hover:text-red-700 bg-red-50 px-3 py-1.5 rounded-lg border border-red-100">{device.isActive ? 'Log out' : 'Remove'}</button>
                               </div>
                           ))}
+                          {linkedDevicesError && (
+                            <div className="p-4 text-center text-xs font-bold text-red-600 border border-red-200 bg-red-50 rounded-2xl">{linkedDevicesError}</div>
+                          )}
+                          {linkedDevices.length === 0 && !linkedDevicesError && (
+                            <div className="p-6 text-center text-xs text-zinc-500 border border-dashed rounded-2xl">No linked devices. Tap Scan QR code on the other device to link.</div>
+                          )}
                         </div>
+                        {showQrScanner && <QrScanner onClose={() => setShowQrScanner(false)} onResult={handleScanResult} />}
                     </div>
                   )}
 

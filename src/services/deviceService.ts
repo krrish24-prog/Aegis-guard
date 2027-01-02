@@ -129,14 +129,16 @@ export class DeviceService {
    */
   static subscribeToUserDevices(
     _userId: string,
-    callback: (devices: LinkedDevice[]) => void
+    callback: (devices: LinkedDevice[]) => void,
+    onError?: (message: string) => void
   ): () => void {
     let stopped = false;
     const load = async () => {
       try {
         const devices = await this.listUserDevices();
         if (!stopped) callback(devices);
-      } catch (error) {
+      } catch (error: any) {
+        if (!stopped && onError) onError(String(error?.message || 'Could not load your devices.'));
         if (import.meta.env.DEV) console.warn('Could not load devices:', error);
       }
     };

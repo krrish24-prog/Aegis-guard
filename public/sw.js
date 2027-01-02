@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aegis-guard-shell-v4';
+const CACHE_NAME = 'aegis-guard-shell-v5';
 const APP_SHELL = [
   '/',
   '/index.html',

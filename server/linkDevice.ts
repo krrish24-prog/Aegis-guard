@@ -168,8 +168,12 @@ export async function saveDeviceForUser(input: DeviceInput) {
 
   const ref = getPushFirestore().doc(`${DEVICES}/${id}`);
   const snapshot = await ref.get();
-  const existing = (snapshot.exists ? snapshot.data() : {}) as { userId?: string };
-  if (existing.userId && existing.userId !== input.uid) throw new DeviceNotAllowed();
+  const existing = (snapshot.exists ? snapshot.data() : {}) as { userId?: string; isActive?: boolean };
+  // A phone that signed out can link to another account. A QR link also takes
+  // over an old record of the same phone, so the new account sees it at once.
+  if (existing.userId && existing.userId !== input.uid && existing.isActive !== false && input.linkedVia !== 'qr') {
+    throw new DeviceNotAllowed();
+  }
 
   const data: Record<string, unknown> = {
     userId: input.uid,
